@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Orbit</title>
+  <defs>
+    <linearGradient id="sky" x2=".48" y2="1">
+      <stop stop-color="#152957"/>
+      <stop offset=".55" stop-color="#0A1537"/>
+      <stop offset="1" stop-color="#040920"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".24" y2="1">
+      <stop stop-color="#375694"/>
+      <stop offset="1" stop-color="#112047"/>
+    </linearGradient>
+    <radialGradient id="day" cx=".36" cy=".07" r=".98">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".24" stop-color="#BFFFFF"/>
+      <stop offset=".61" stop-color="#28E5FF"/>
+      <stop offset=".84" stop-color="#009BFF"/>
+      <stop offset="1" stop-color="#4864FF"/>
+    </radialGradient>
+    <linearGradient id="far">
+      <stop stop-color="#22DCFF"/>
+      <stop offset=".43" stop-color="#278DFF"/>
+      <stop offset="1" stop-color="#CBFFFF"/>
+    </linearGradient>
+    <linearGradient id="near">
+      <stop stop-color="#22DCFF"/>
+      <stop offset=".61" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CBFFFF"/>
+    </linearGradient>
+    <clipPath id="disc">
+      <circle r="68"/>
+    </clipPath>
+  </defs>
+  <rect x="2" y="2" width="252" height="252" rx="57" fill="url(#sky)" stroke="url(#edge)" stroke-width="4"/>
+  <g transform="translate(128 128) rotate(-27)">
+    <path d="M-113 0 A113 30 0 0 1 113 0" fill="none" stroke="url(#far)" stroke-width="16"/>
+    <circle r="67" fill="url(#day)"/>
+    <path d="M-113 0 A113 30 0 0 0 113 0" clip-path="url(#disc)" fill="none" stroke="#081633" stroke-width="38"/>
+    <path d="M-113 0 A113 30 0 0 0 113 0" fill="none" stroke="url(#near)" stroke-width="16" stroke-linecap="round"/>
+  </g>
+</svg>
