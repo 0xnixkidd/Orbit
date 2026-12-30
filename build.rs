@@ -55,6 +55,7 @@ fn resource_compiler() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=assets/orbit.ico");
+    println!("cargo:rerun-if-changed=ThirdPartyNotices.txt");
     println!("cargo:rerun-if-env-changed=WindowsSdkDir");
     println!("cargo:rerun-if-env-changed=PATH");
     if !env::var("TARGET")
@@ -78,5 +79,5 @@ fn main() {
         status.success(),
         "Ошибка компиляции ресурсов Orbit в rc.exe"
     );
-    println!("cargo:rustc-link-arg={}", res.display());
+    println!("cargo:rustc-link-arg-bin=Orbit={}", res.display());
 }

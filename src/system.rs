@@ -2,42 +2,9 @@
 use std::cell::Cell;
 use std::ffi::{c_void, OsStr, OsString};
 use std::mem::size_of;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::{Component, Path, PathBuf};
-use std::ptr::{null, null_mut};
+use std::os::windows::ffi::OsStrExt;
+use std::ptr::null_mut;
 use std::time::{Duration, Instant};
-
-#[repr(C)]
-struct OpenFileName {
-    size: u32,
-    owner: isize,
-    instance: isize,
-    filter: *const u16,
-    custom_filter: *mut u16,
-    custom_limit: u32,
-    filter_index: u32,
-    file: *mut u16,
-    file_limit: u32,
-    file_title: *mut u16,
-    title_limit: u32,
-    initial_dir: *const u16,
-    title: *const u16,
-    flags: u32,
-    file_offset: u16,
-    extension_offset: u16,
-    default_extension: *const u16,
-    custom_data: isize,
-    hook: usize,
-    template_name: *const u16,
-    reserved: *mut c_void,
-    reserved_flags: u32,
-    flags_ex: u32,
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<OpenFileName>() == 152);
-#[cfg(target_pointer_width = "32")]
-const _: () = assert!(size_of::<OpenFileName>() == 88);
 
 #[repr(C)]
 #[derive(Default)]
@@ -63,23 +30,6 @@ struct LocalTime {
     minute: u16,
     second: u16,
     millis: u16,
-}
-
-#[link(name = "comdlg32")]
-extern "system" {
-    fn GetOpenFileNameW(dialog: *mut OpenFileName) -> i32;
-}
-
-#[link(name = "shell32")]
-extern "system" {
-    fn ShellExecuteW(
-        owner: isize,
-        verb: *const u16,
-        file: *const u16,
-        params: *const u16,
-        directory: *const u16,
-        show: i32,
-    ) -> isize;
 }
 
 #[link(name = "advapi32")]
@@ -116,97 +66,6 @@ extern "system" {
 
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
-}
-
-const VIDEO: &[&str] = &[
-    "mp4", "mkv", "avi", "mov", "m4v", "webm", "wmv", "mpg", "mpeg", "ogv", "m2ts", "flv",
-];
-const AUDIO: &[&str] = &[
-    "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "aiff", "aif", "alac",
-];
-
-// Reject relative names, alternate data streams, embedded NULs and shell shortcuts.
-// The dialog's filter is only a convenience; text entered by hand still needs checking.
-fn accepted(path: &Path, extensions: &[&str]) -> bool {
-    path.is_absolute()
-        && path
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|ext| extensions.iter().any(|item| item.eq_ignore_ascii_case(ext)))
-        && !path.as_os_str().encode_wide().any(|unit| unit == 0)
-        && !path.components().any(|part| match part {
-            Component::Normal(name) => name.encode_wide().any(|c| c == b':' as u16),
-            _ => false,
-        })
-}
-
-fn pick(owner: isize, title: &str, label: &str, extensions: &[&str]) -> Option<PathBuf> {
-    let title = wide(OsStr::new(title));
-    let filter: Vec<u16> = format!("{}\0*.{}\0\0", label, extensions.join(";*."))
-        .encode_utf16()
-        .collect();
-    let mut buffer = vec![0u16; 32_768];
-    // OPENFILENAMEW has only integer fields and nullable raw pointers.
-    let mut dialog: OpenFileName = unsafe { std::mem::zeroed() };
-    dialog.size = size_of::<OpenFileName>() as u32;
-    dialog.owner = owner;
-    dialog.filter = filter.as_ptr();
-    dialog.filter_index = 1;
-    dialog.title = title.as_ptr();
-    dialog.file = buffer.as_mut_ptr();
-    dialog.file_limit = buffer.len() as u32;
-    dialog.flags = 0x0000_0004 // OFN_HIDEREADONLY
-        | 0x0000_0008 // OFN_NOCHANGEDIR
-        | 0x0000_0800 // OFN_PATHMUSTEXIST
-        | 0x0000_1000 // OFN_FILEMUSTEXIST
-        | 0x0008_0000 // OFN_EXPLORER
-        | 0x0010_0000 // OFN_NODEREFERENCELINKS
-        | 0x0080_0000 // OFN_ENABLESIZING
-        | 0x0200_0000; // OFN_DONTADDTORECENT
-    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
-        return None;
-    }
-    let len = buffer.iter().position(|&unit| unit == 0)?;
-    let path = PathBuf::from(OsString::from_wide(&buffer[..len]));
-    (accepted(&path, extensions) && path.is_file()).then_some(path)
-}
-
-pub fn pick_game(owner: isize) -> Option<PathBuf> {
-    pick(owner, "Выберите файл игры", "Программы (*.exe)", &["exe"])
-}
-
-pub fn pick_media(owner: isize, music: bool) -> Option<PathBuf> {
-    if music {
-        pick(owner, "Выберите музыку", "Аудиофайлы", AUDIO)
-    } else {
-        pick(owner, "Выберите видео", "Видеофайлы", VIDEO)
-    }
-}
-
-pub fn open_media(path: &Path) -> Result<(), String> {
-    if !accepted(path, AUDIO) && !accepted(path, VIDEO) {
-        return Err("Выберите аудио- или видеофайл поддерживаемого формата.".into());
-    }
-    if !path.is_file() {
-        return Err("Файл не найден. Проверьте путь и подключение диска.".into());
-    }
-    let target = path
-        .canonicalize()
-        .map_err(|_| "Нет доступа к медиафайлу.")?;
-    if !accepted(&target, AUDIO) && !accepted(&target, VIDEO) {
-        return Err("Ссылка ведёт к файлу неподдерживаемого формата.".into());
-    }
-    let verb = wide(OsStr::new("open"));
-    let file = wide(path.as_os_str());
-    // Pass the filename directly. No command interpreter, arguments or URI scheme.
-    let result = unsafe { ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), null(), null(), 1) };
-    match result {
-        33.. => Ok(()),
-        2 | 3 => Err("Файл или папка не найдены.".into()),
-        5 => Err("Нет доступа к медиафайлу.".into()),
-        27 | 31 => Err("Назначьте проигрыватель для этого формата в параметрах Windows.".into()),
-        code => Err(format!("Не удалось открыть файл. Код Windows {code}.")),
-    }
 }
 
 const HKCU: isize = 0x8000_0001u32 as i32 as isize;

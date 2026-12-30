@@ -1,7 +1,8 @@
 //! Local Steam manifests and explicitly selected Windows games.
 use std::{
+    collections::HashSet,
     env, fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -81,7 +82,7 @@ fn open_uri(uri: &str) -> Result<(), String> {
 pub fn steam() -> Result<(), String> {
     open_uri("steam://open/bigpicture")
 }
-fn youtube_url(query: &str) -> String {
+pub fn youtube_url(query: &str) -> String {
     let mut url = "https://www.youtube.com/".to_string();
     let query = query.trim();
     if !query.is_empty() {
@@ -95,9 +96,6 @@ fn youtube_url(query: &str) -> String {
         }
     }
     url
-}
-pub fn youtube(query: &str) -> Result<(), String> {
-    open_uri(&youtube_url(query))
 }
 
 // Read quoted key/value pairs. Braces separate sections and escaped backslashes
@@ -154,30 +152,36 @@ fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .map(|entry| entry.path())
 }
 fn dimensions(path: &Path) -> Option<(u32, u32)> {
+    // Match the size limits in gfx::Image::file. Do not follow image symlinks.
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 10_000_000 {
+        return None;
+    }
     let mut d = Vec::new();
     fs::File::open(path)
         .ok()?
         .take(65536)
         .read_to_end(&mut d)
         .ok()?;
-    if d.starts_with(b"\x89PNG") && d.len() >= 24 {
-        return Some((
+    let (w, h) = if d.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") && d.len() >= 24 {
+        (
             u32::from_be_bytes(d[16..20].try_into().ok()?),
             u32::from_be_bytes(d[20..24].try_into().ok()?),
-        ));
-    }
-    if d.starts_with(b"\xff\xd8") {
+        )
+    } else if d.starts_with(b"\xff\xd8") {
         let h = d
             .windows(9)
             .find(|s| s[0] == 255 && (192..=195).contains(&s[1]) && s[2] == 0 && s[4] == 8)?;
-        return Some((
+        (
             u16::from_be_bytes([h[7], h[8]]) as u32,
             u16::from_be_bytes([h[5], h[6]]) as u32,
-        ));
-    }
-    None
+        )
+    } else {
+        return None;
+    };
+    ((1..=5000).contains(&w) && (1..=5000).contains(&h)).then_some((w, h))
 }
-fn rank(path: &Path) -> u64 {
+fn rank(path: &Path) -> Option<(u8, u32)> {
     let name = path
         .file_name()
         .unwrap_or_default()
@@ -185,28 +189,30 @@ fn rank(path: &Path) -> u64 {
         .to_ascii_lowercase();
     if name.contains("blur")
         || name.contains("logo")
-        || name.contains("icon")
-        || ![".jpg", ".jpeg", ".png", ".webp"]
-            .iter()
-            .any(|s| name.ends_with(s))
+        || ![".jpg", ".jpeg", ".png"].iter().any(|s| name.ends_with(s))
     {
-        return 0;
+        return None;
     }
-    if name.contains("library_hero") {
-        return 10_000;
-    }
-    if name.contains("header") {
-        return 2000;
-    }
-    if name.contains("600x900") {
-        return 1000;
-    }
-    // New Steam versions often use opaque hashes instead of descriptive names.
-    match dimensions(path) {
-        Some((w, h)) if w > h => 3000 + u64::from(w.min(6000)),
-        Some((w, h)) if w < h => 900,
-        _ => 0,
-    }
+    // Steam caches both descriptive filenames and hashes. The shorter side
+    // determines resolution after cropping to a square in the launcher.
+    let (w, h) = dimensions(path)?;
+    let side = w.min(h);
+    let priority = if side < 128 {
+        0
+    } else if w == h && side >= 384 {
+        6
+    } else if h > w && side >= 256 {
+        5
+    } else if h >= w || name.contains("capsule") {
+        4
+    } else if name.contains("library_hero") {
+        3
+    } else if name.contains("header") {
+        1
+    } else {
+        2
+    };
+    Some((priority, side))
 }
 fn artwork(cache: &Path, legacy: &[PathBuf], id: u32) -> Option<PathBuf> {
     let prefix = format!("{id}_");
@@ -229,10 +235,7 @@ fn artwork(cache: &Path, legacy: &[PathBuf], id: u32) -> Option<PathBuf> {
     }
     files
         .into_iter()
-        .filter_map(|p| {
-            let score = rank(&p);
-            (score > 0 && p.is_file()).then_some((score, p))
-        })
+        .filter_map(|p| Some((rank(&p)?, p)))
         .max()
         .map(|(_, p)| p)
 }
@@ -309,6 +312,23 @@ fn scan(root: &Path, out: &mut Vec<Game>) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn store() -> Result<PathBuf, String> {
+    // Tests must never use the actual user's installed games list.
+    static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    Ok(BASE
+        .get_or_init(|| {
+            let id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            std::env::temp_dir()
+                .join(format!("orbit-import-{}-{id}", std::process::id()))
+                .join("games.txt")
+        })
+        .clone())
+}
+#[cfg(not(test))]
 fn store() -> Result<PathBuf, String> {
     env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -323,13 +343,32 @@ fn valid(path: &Path) -> bool {
     path.is_absolute()
         && !raw.starts_with(['\\', '/'])
         && !raw.contains(['\r', '\n', '\0', '"'])
+        && !raw.chars().skip(2).any(|c| c == ':')
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
         && path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
 }
+fn local_art(path: &Path) -> Option<PathBuf> {
+    if !valid(path) {
+        return None;
+    }
+    let folder = path.parent()?;
+    ["jpg", "png", "jpeg"]
+        .into_iter()
+        .map(|ext| path.with_extension(ext))
+        .chain(
+            ["cover.png", "cover.jpg", "folder.jpg"]
+                .into_iter()
+                .map(|name| folder.join(name)),
+        )
+        .find(|candidate| dimensions(candidate).is_some())
+}
 fn check(path: &Path) -> Result<(), String> {
-    if valid(path) && path.is_file() {
+    if valid(path) && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         let mut header = [0; 2];
         if fs::File::open(path)
             .and_then(|mut f| f.read_exact(&mut header))
@@ -339,44 +378,162 @@ fn check(path: &Path) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("Выберите существующий файл игры .exe на локальном диске.".into())
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Err(format!(
+        "Не удалось прочитать «{name}». Выберите файл игры .exe на локальном диске."
+    ))
+}
+
+fn path_key(path: &Path) -> String {
+    // Normalize slash direction, redundant separators, drive and Unicode case.
+    path.components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .to_lowercase()
 }
 fn saved(file: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut seen = HashSet::new();
     match fs::read_to_string(file) {
         Ok(text) => Ok(text
             .lines()
             .map(PathBuf::from)
-            .filter(|p| valid(p))
+            .filter(|p| valid(p) && seen.insert(path_key(p)))
             .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(_) => Err("Не удалось прочитать список игр.".into()),
     }
 }
-fn update(file: &Path, path: &Path, adding: bool) -> Result<(), String> {
-    if adding {
+
+fn persist(file: &Path, items: &[PathBuf]) -> std::io::Result<()> {
+    let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let mut out = fs::File::create_new(&temp)?;
+    let result = (|| {
+        for path in items {
+            writeln!(out, "{}", path.display())?;
+        }
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&temp, file)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn update(file: &Path, additions: &[PathBuf], remove: Option<&Path>) -> Result<usize, String> {
+    // Validate the whole selection before committing even the first change.
+    for path in additions {
         check(path)?;
     }
-    let mut items = saved(file)?;
-    items.retain(|p| p != path);
-    if adding {
-        items.push(path.to_owned())
+    if additions.is_empty() && remove.is_none() {
+        return Ok(0);
     }
-    let lines = items
-        .iter()
-        .filter_map(|p| p.to_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let temp = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::create_dir_all(file.parent().unwrap())
-        .and_then(|_| fs::write(&temp, lines))
-        .and_then(|_| fs::rename(&temp, file))
-        .map_err(|_| "Не удалось сохранить список игр.".to_owned())
+    let fail = |_| "Не удалось сохранить список игр.".to_owned();
+    fs::create_dir_all(file.parent().unwrap()).map_err(fail)?;
+    // Lock a stable sidecar, since the data file itself is replaced on commit.
+    // Two Orbit windows can then both save without overwriting each other's additions.
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file.with_extension("lock"))
+        .map_err(fail)?;
+    lock.lock().map_err(fail)?;
+    let mut items = saved(file)?;
+    let before = items.len();
+    if let Some(path) = remove {
+        let key = path_key(path);
+        items.retain(|p| path_key(p) != key);
+    }
+    let mut seen: HashSet<_> = items.iter().map(|p| path_key(p)).collect();
+    let kept = items.len();
+    items.extend(
+        additions
+            .iter()
+            .filter(|p| seen.insert(path_key(p)))
+            .cloned(),
+    );
+    if kept != before || items.len() != kept {
+        persist(file, &items).map_err(fail)?;
+    }
+    Ok(items.len() - kept)
 }
-pub fn add(path: &Path) -> Result<(), String> {
-    update(&store()?, path, true)
+pub fn registered() -> Vec<PathBuf> {
+    store().and_then(|file| saved(&file)).unwrap_or_default()
+}
+pub fn add_many(paths: &[PathBuf]) -> Result<usize, String> {
+    update(&store()?, paths, None)
 }
 pub fn forget(path: &Path) -> Result<(), String> {
-    update(&store()?, path, false)
+    update(&store()?, &[], Some(path)).map(|_| ())
+}
+
+pub fn candidate_title(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let mut title = stem.trim();
+    while let Some((head, tail)) = title.rsplit_once(['-', '_', '.', ' ']) {
+        if head.is_empty()
+            || !matches!(
+                tail.to_ascii_lowercase().as_str(),
+                "shipping" | "win64" | "win32" | "x64" | "x86" | "development" | "release"
+            )
+        {
+            break;
+        }
+        title = head.trim_end_matches(['-', '_', '.', ' ']);
+    }
+    let token = |s: &str| s.to_ascii_lowercase().replace(['-', '_', ' '], "");
+    if matches!(
+        token(title).as_str(),
+        "" | "game"
+            | "launcher"
+            | "gamelauncher"
+            | "gameclient"
+            | "client"
+            | "start"
+            | "play"
+            | "run"
+            | "launch"
+            | "ue4game"
+            | "ue5game"
+            | "unrealgame"
+    ) {
+        for dir in path.ancestors().skip(1).filter_map(Path::file_name) {
+            let name = dir.to_string_lossy();
+            if !matches!(
+                token(&name).as_str(),
+                "bin"
+                    | "bin32"
+                    | "bin64"
+                    | "binaries"
+                    | "win32"
+                    | "win64"
+                    | "x86"
+                    | "x64"
+                    | "x8664"
+                    | "amd64"
+                    | "windows"
+                    | "windowsnoeditor"
+                    | "shipping"
+                    | "release"
+                    | "retail"
+                    | "build"
+                    | "game"
+                    | "launcher"
+                    | "client"
+                    | "executables"
+            ) {
+                return name.replace('_', " ");
+            }
+        }
+    }
+    if title.is_empty() {
+        "Игра".to_owned()
+    } else {
+        title.replace('_', " ")
+    }
 }
 pub fn games() -> Vec<Game> {
     let mut games = Vec::new();
@@ -392,16 +549,11 @@ pub fn games() -> Vec<Game> {
     {
         scan(&root, &mut games);
     }
-    for path in store().and_then(|file| saved(&file)).unwrap_or_default() {
-        let title = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+    for path in registered() {
         games.push(Game {
-            title,
+            title: candidate_title(&path),
+            art: local_art(&path),
             kind: GameKind::Local(path),
-            art: None,
         });
     }
     games.sort_by_cached_key(|g| g.title.to_lowercase());
@@ -424,6 +576,75 @@ pub fn launch(game: &Game) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_dir(label: &str) -> PathBuf {
+        let root = env::temp_dir().join(format!(
+            "orbit-test-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        root
+    }
+    // The library reads image headers, not decoded pixels.
+    fn png(path: &Path, w: u32, h: u32) {
+        let mut header = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        header.extend(w.to_be_bytes());
+        header.extend(h.to_be_bytes());
+        fs::write(path, header).unwrap();
+    }
+    fn jpeg(path: &Path) {
+        fs::write(path, b"\xff\xd8\xff\xc0\0\x11\x08\x02\x6c\x07\x80").unwrap();
+    }
+    #[test]
+    fn square_tiles() {
+        let root = test_dir("tiles");
+        let folder = root.join("40");
+        fs::create_dir(&folder).unwrap();
+        let hero = folder.join("library_hero.jpg");
+        let icon = folder.join("icon.png");
+        let cover = folder.join("e2a861d8.png");
+        jpeg(&hero);
+        png(&icon, 32, 32);
+        assert_eq!(artwork(&root, &[], 40), Some(hero));
+        png(&cover, 600, 900);
+        png(&icon, 128, 128);
+        assert_eq!(artwork(&root, &[], 40), Some(cover));
+        png(&icon, 512, 512);
+        assert_eq!(artwork(&root, &[], 40), Some(icon));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn adjacent_posters() {
+        let root = test_dir("posters");
+        let exe = root.join("Моя игра.v2.exe");
+        fs::write(&exe, b"MZfixture").unwrap();
+        png(&root.join("other.png"), 500, 500);
+        png(&root.join("cover.png"), 9000, 9000);
+        fs::write(exe.with_extension("png"), b"not an image").unwrap();
+        assert_eq!(local_art(&exe), None);
+        for name in [
+            "folder.jpg",
+            "cover.jpg",
+            "cover.png",
+            "Моя игра.v2.jpeg",
+            "Моя игра.v2.png",
+            "Моя игра.v2.jpg",
+        ] {
+            let path = root.join(name);
+            if name.ends_with(".png") {
+                png(&path, 600, 900);
+            } else {
+                jpeg(&path);
+            }
+            assert_eq!(local_art(&exe), Some(path));
+        }
+        assert!(local_art(&exe.with_extension("bat")).is_none());
+        assert!(local_art(Path::new("relative.exe")).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn search_url() {
         assert_eq!(youtube_url(" "), "https://www.youtube.com/");
@@ -433,16 +654,75 @@ mod tests {
         );
     }
     #[test]
+    fn displayed_titles() {
+        for (path, title) in [
+            (r"D:\Игры\Туман-Win64-Shipping.exe", "Туман"),
+            (r"C:\Games\Край_Земли-win32-shipping.EXE", "Край Земли"),
+            (r"C:\Games\Звёзды\Binaries\Win64\Game.exe", "Звёзды"),
+            (r"D:\Games\Космос\bin\x86\launcher.exe", "Космос"),
+            (
+                r"C:\Games\First Flight\bin64\Game-Win64-Shipping.exe",
+                "First Flight",
+            ),
+            (r"C:\Games\My.Game.v2.exe", "My.Game.v2"),
+        ] {
+            assert_eq!(candidate_title(Path::new(path)), title);
+        }
+    }
+    #[test]
+    fn batch_is_ordered_unique_and_atomic() {
+        let root = test_dir("batch");
+        let file = root.join("OrbitTV/games.txt");
+        let a = root.join("Вторая.exe");
+        let b = root.join("Первая.exe");
+        let alias = root.join("ПЕРВАЯ.EXE");
+        let c = root.join("Третья.exe");
+        for exe in [&a, &b, &c] {
+            fs::write(exe, b"MZfixture").unwrap();
+        }
+        assert_eq!(update(&file, std::slice::from_ref(&a), None).unwrap(), 1);
+        assert_eq!(
+            update(&file, &[b.clone(), a.clone(), alias.clone()], None).unwrap(),
+            1
+        );
+        assert_eq!(
+            update(&file, std::slice::from_ref(&alias), None).unwrap(),
+            0
+        );
+        assert_eq!(saved(&file).unwrap(), vec![a.clone(), b.clone()]);
+        let original = fs::read(&file).unwrap();
+        let bad = root.join("bad.exe");
+        fs::write(&bad, b"broken").unwrap();
+        for invalid in [bad, root.join("gone.exe"), root.join("other.cmd")] {
+            assert!(update(&file, &[c.clone(), invalid], None).is_err());
+            assert_eq!(fs::read(&file).unwrap(), original);
+        }
+        update(&file, &[], Some(&alias)).unwrap();
+        assert_eq!(saved(&file).unwrap(), vec![a]);
+        assert!(b.is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn concurrent_imports_preserve_both_games() {
+        let root = test_dir("concurrent");
+        let file = root.join("OrbitTV/games.txt");
+        let games = [root.join("Аврора.exe"), root.join("Восток.exe")];
+        std::thread::scope(|workers| {
+            for game in &games {
+                fs::write(game, b"MZfixture").unwrap();
+                workers.spawn(|| {
+                    update(&file, std::slice::from_ref(game), None).unwrap();
+                });
+            }
+        });
+        let mut saved_games = saved(&file).unwrap();
+        saved_games.sort();
+        assert_eq!(saved_games, games);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn fixture() {
-        let root = env::temp_dir().join(format!(
-            "orbit-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = test_dir("library");
         let other = root.join("Игры");
         let apps = other.join("steamapps");
         fs::create_dir_all(root.join("steamapps")).unwrap();
@@ -464,21 +744,12 @@ mod tests {
         }
         let hero = root.join("appcache/librarycache/20/library_hero.jpg");
         fs::create_dir_all(hero.parent().unwrap()).unwrap();
-        fs::write(&hero, b"fixture").unwrap();
+        jpeg(&hero);
         let mut items = Vec::new();
         scan(&root, &mut items);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Пример");
         assert_eq!(items[0].art.as_ref(), Some(&hero));
-        let exe = root.join("Игра.exe");
-        fs::write(&exe, b"MZfixture").unwrap();
-        let file = root.join("OrbitTV/games.txt");
-        assert!(update(&file, Path::new("game.bat"), true).is_err());
-        update(&file, &exe, true).unwrap();
-        update(&file, &exe, true).unwrap();
-        assert_eq!(saved(&file).unwrap(), vec![exe.clone()]);
-        update(&file, &exe, false).unwrap();
-        assert!(saved(&file).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,396 +1,581 @@
+fn alpha(col: u32, weight: f32) -> u32 {
+    col & 0x00ffffff | ((((col >> 24) as f32 * weight.clamp(0., 1.)).round() as u32) << 24)
+}
+fn tile_color(card: Card) -> (u32, u32) {
+    match card {
+        Library => (0xff288bf3, 0xff104bba),
+        YouTube => (0xffff2535, 0xffd60619),
+        Steam => (0xff1d81af, 0xff0a1934),
+        Video => (0xffae6aff, 0xff563bd1),
+        Music => (0xff20c2b8, 0xff017970),
+        Search => (0xffffa354, 0xffe3433c),
+        Add => (0xff6c7179, 0xff454952),
+        Scan => (0xff4072a2, 0xff18345c),
+        Game(k) => [
+            (0xff677cd6, 0xff323667),
+            (0xff098b9b, 0xff135364),
+            (0xffb86659, 0xff472a46),
+        ][k % 3],
+    }
+}
+fn chevron(c: &Canvas, x: f32, y: f32, size: f32, color: u32) {
+    c.stroke(x - size, y - size * 0.26, x, y + size * 0.35, 2.5, color);
+    c.stroke(x, y + size * 0.35, x + size, y - size * 0.26, 2.5, color);
+}
+fn saturn(c: &Canvas, x: f32, y: f32, size: f32) {
+    c.disc(x, y, size * 0.7, WHITE);
+    c.stroke(
+        x - size,
+        y + size * 0.54,
+        x + size,
+        y - size * 0.69,
+        size * 0.22,
+        BG,
+    );
+    c.stroke(
+        x - size,
+        y + size * 0.62,
+        x + size,
+        y - size * 0.56,
+        size * 0.126,
+        WHITE,
+    );
+}
+fn draw_icon(c: &Canvas, card: Card, x: f32, y: f32, s: f32) {
+    let w = WHITE;
+    match card {
+        YouTube => {
+            let a = s * 0.251;
+            c.round(x - a, y - a * 0.7, 2. * a, 1.4 * a, 0.34 * a, w);
+            c.poly(
+                &[
+                    (x - 0.19 * a, y - 0.315 * a),
+                    (x - 0.19 * a, y + 0.315 * a),
+                    (x + 0.348 * a, y),
+                ],
+                0xffed1023,
+            );
+        }
+        Steam => {
+            let r = s * 0.283;
+            let ink = 0xff174264;
+            c.disc(x, y, r, w);
+            let (ax, ay) = (x + 0.34 * r, y - 0.302 * r);
+            let (bx, by) = (x - 0.272 * r, y + 0.357 * r);
+            c.poly(
+                &[
+                    (ax - 0.441 * r, ay),
+                    (ax, ay + 0.444 * r),
+                    (bx + 0.334 * r, by),
+                    (bx, by - 0.338 * r),
+                ],
+                ink,
+            );
+            c.disc(ax, ay, 0.446 * r, ink);
+            c.disc(ax, ay, 0.3 * r, w);
+            c.disc(ax, ay, 0.222 * r, ink);
+            c.disc(bx, by, 0.324 * r, ink);
+            c.disc(bx, by, 0.234 * r, w);
+            c.line(x - r - 0.008 * r, y + 0.046 * r, bx, by, 0.312 * r, ink);
+            c.disc(bx, by, 0.156 * r, ink);
+        }
+        Library => {
+            let a = s * 0.236;
+            for (i, k) in [0., 0.353, 0.718].iter().enumerate() {
+                let dx = x - a + k * 2.04 * a;
+                let shift = if i == 2 { a * 0.24 } else { 0. };
+                let yy = y - a * 0.91;
+                c.poly(
+                    &[
+                        (dx + shift, yy),
+                        (dx + 0.515 * a + shift, yy),
+                        (dx + 0.515 * a, yy + 1.82 * a),
+                        (dx, yy + 1.82 * a),
+                    ],
+                    w,
+                );
+                let ink = 0xff2165cc;
+                c.line(
+                    dx + 0.085 * a + shift * 0.85,
+                    yy + 0.25 * a,
+                    dx + 0.432 * a + shift * 0.85,
+                    yy + 0.25 * a,
+                    0.067 * a,
+                    ink,
+                );
+                c.disc(dx + 0.26 * a + shift * 0.17, yy + 1.51 * a, 0.097 * a, ink);
+            }
+        }
+        Video => {
+            let a = s * 0.255;
+            let ink = 0xff793fe5;
+            c.round(x - a, y - a * 0.72, a * 2., a * 1.44, a * 0.085, w);
+            for i in 0..4 {
+                for dir in [-1., 1.] {
+                    c.fill(
+                        x + dir * a * 0.82 - a * 0.077,
+                        y - a * 0.6 + i as f32 * 0.34 * a,
+                        a * 0.154,
+                        a * 0.19,
+                        ink,
+                    );
+                }
+            }
+            c.poly(
+                &[
+                    (x - 0.249 * a, y - 0.395 * a),
+                    (x - 0.249 * a, y + 0.395 * a),
+                    (x + 0.39 * a, y),
+                ],
+                ink,
+            );
+        }
+        Music => {
+            let a = s * 0.251;
+            c.poly(
+                &[
+                    (x - a * 0.49, y - a * 0.69),
+                    (x + a * 0.89, y - a * 1.01),
+                    (x + a * 0.89, y + a * 0.48),
+                    (x + a * 0.77, y + a * 0.48),
+                    (x + a * 0.77, y - a * 0.56),
+                    (x - a * 0.37, y - a * 0.29),
+                    (x - a * 0.37, y + a * 0.755),
+                    (x - a * 0.49, y + a * 0.755),
+                ],
+                w,
+            );
+            for (px, py) in [(-0.694, 0.69), (0.564, 0.402)] {
+                let pts: Vec<_> = (0..32)
+                    .map(|i| {
+                        let t = i as f32 * std::f32::consts::TAU / 32.;
+                        (
+                            x + a * (px + t.cos() * 0.327),
+                            y + a * (py + t.sin() * 0.257 - t.cos() * 0.082),
+                        )
+                    })
+                    .collect();
+                c.poly(&pts, w);
+            }
+        }
+        Search => {
+            let r = s * 0.162;
+            let (cx, cy) = (x - r * 0.29, y - r * 0.29);
+            c.ring(cx, cy, r, 0.033 * s, w);
+            c.stroke(
+                cx + r * 0.74,
+                cy + r * 0.74,
+                x + s * 0.21,
+                y + s * 0.21,
+                0.042 * s,
+                w,
+            );
+            c.poly(
+                &[
+                    (cx - r * 0.26, cy - r * 0.46),
+                    (cx - r * 0.26, cy + r * 0.46),
+                    (cx + r * 0.49, cy),
+                ],
+                w,
+            );
+        }
+        Add => {
+            for (a, b) in [(s * 0.2, 0.), (0., s * 0.2)] {
+                c.stroke(x - a, y - b, x + a, y + b, 0.022 * s, w)
+            }
+        }
+        Scan => c.icon('\u{e72c}', x, y, s * 0.43, w),
+        Game(_) => c.icon('\u{e7fc}', x, y, s * 0.44, w),
+    }
+}
 impl Menu {
-    pub fn render(&mut self, c: &Canvas) {
-        if self.playing {
-            self.flight.draw(c);
-            return;
-        }
-        let active = self.current();
-        let cards = self.cards();
-        let from = self.index / 6 * 6;
-        let visible = &cards[from..(from + 6).min(cards.len())];
-        let path = |card| {
-            if let Game(i) = card {
-                self.games[i].art.as_ref()
-            } else {
-                None
-            }
-        };
-        self.covers
-            .retain(|p, _| visible.iter().any(|&k| path(k) == Some(p)));
-        for &k in visible {
-            if let Some(p) = path(k) {
-                self.covers
-                    .entry(p.clone())
-                    .or_insert_with(|| Image::file(p));
-            }
-        }
-        let cover = |card| {
-            path(card)
-                .and_then(|p| self.covers.get(p))
-                .and_then(|img| img.as_ref())
-        };
-        let bg = cover(active);
-        c.fill(0., 0., 1600., 900., BASE);
-        c.picture(bg.unwrap_or(&self.art), 0., 0., 1600., 900.);
-        if active != Helios {
-            c.fill(
-                0.,
-                0.,
-                1600.,
-                900.,
-                if bg.is_none() { 0xb107101f } else { 0x65040e19 },
-            );
-        }
-        c.fade(0., 0., 970., 900., 0xce04111f, 0x00031322, 0);
-        c.gradient(0., 0., 1600., 170., 0x90041525, 0x00041525);
-        c.gradient(0., 387., 1600., 427., 0x00060f1b, BASE);
-        c.fill(0., 813., 1600., 87., BASE);
-        // Header
-        c.disc(111., 65., 19., WHITE);
-        c.line(89., 79., 134., 51., 5., 0xff052236);
-        c.line(87., 78., 135., 50., 3.5, WHITE);
-        c.disc(88., 78., 2.7, WHITE);
-        c.disc(135., 50., 2.7, WHITE);
-        c.text("O R B I T", 143., 36., 167., 56., 27., true, WHITE, 0);
-        for (i, label) in ["Главная", "Игры", "Медиа"].iter().enumerate() {
-            let x = 307. + i as f32 * 155.;
-            if self.focus == Target::Tab(i) {
-                c.round(x, 35., 148., 56., 28., 0x40b1ebff)
-            }
-            c.label(
-                label,
-                x,
-                34.,
-                148.,
-                56.,
-                24.,
-                4,
-                if self.page == i { WHITE } else { 0xd0e3eff7 },
-                1,
-            );
-            if self.page == i {
-                c.round(x + 41., 96., 66., 4., 2., WHITE);
-            }
-        }
-        for (i, ch) in ['\u{e721}', '\u{e713}', '\u{e7e8}'].iter().enumerate() {
-            let x = 1219. + i as f32 * 64.;
-            if self.focus == Target::Tool(i) {
-                c.disc(x, 64., 27., 0x55e0ffff)
-            }
-            c.icon(*ch, x, 64., 27., WHITE);
-        }
-        c.line(1396., 48., 1396., 80., 1., 0x80ffffff);
-        c.label(&self.time, 1404., 34., 116., 58., 29., 4, WHITE, 2);
-        // Main selection
-        let info = self.info(active);
-        c.icon(info.icon, 102., 218., 28., 0xffd4f6ff);
-        c.text(info.theme, 128., 194., 780., 48., 16., true, 0xffe2f2fa, 0);
-        if active == Helios {
-            wordmark(c, 87., 263., 1.);
+    fn art_path(&self, card: Card) -> Option<&PathBuf> {
+        if let Game(i) = card {
+            let g = &self.games[i];
+            g.art.as_ref().or(match &g.kind {
+                GameKind::Local(p) => Some(p),
+                _ => None,
+            })
         } else {
-            c.text(
-                info.title,
-                72.,
-                238.,
-                925.,
-                122.,
-                if info.title.chars().count() > 16 {
-                    60.
-                } else {
-                    86.
-                },
-                true,
-                WHITE,
-                0,
-            );
+            None
         }
-        for (i, l) in info.desc.lines().enumerate() {
-            c.text(
-                l,
-                81.,
-                355. + i as f32 * 34.,
-                717.,
-                39.,
-                24.,
-                false,
-                0xffe8f2fa,
-                0,
-            )
+    }
+    pub fn render(&mut self, c: &Canvas) {
+        let cards = self.cards();
+        let tiles = self.tiles();
+        let current = cards[self.index];
+        let mut covers = std::mem::take(&mut self.covers);
+        covers.retain(|p, _| {
+            tiles
+                .iter()
+                .any(|t| self.art_path(cards[t.index]) == Some(p))
+        });
+        for t in &tiles {
+            if let Some(p) = self.art_path(cards[t.index]) {
+                covers.entry(p.clone()).or_insert_with(|| {
+                    if p.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                    {
+                        Image::exe_icon(p)
+                    } else {
+                        Image::file(p)
+                    }
+                });
+            }
         }
-        c.round(X, 444., 215., 66., 33., WHITE);
-        if self.focus == Target::Primary {
-            c.outline(X - 6., 438., 227., 78., 39., 3., ICE);
+        self.covers = covers;
+        c.fill(0., 0., 1600., 900., BG);
+        self.header(c);
+        for t in &tiles {
+            self.tile(c, cards[t.index], t)
         }
-        c.poly(&[(128., 465.), (128., 489.), (147., 477.)], INK);
-        c.text(info.verb, 147., 443., 137., 66., 24., true, INK, 1);
-        c.disc(353., 477., 33., 0x3da4c4c9);
-        c.ring(353., 477., 32.5, 1.5, 0x40ffffff);
-        if self.focus == Target::Secondary {
-            c.ring(353., 477., 39., 3., ICE);
-        }
-        c.icon(
-            match active {
-                YouTube => '\u{e721}',
-                Game(i) if matches!(self.games[i].kind, GameKind::Local(_)) => '\u{e74d}',
-                _ => '\u{e946}',
-            },
-            353.,
-            477.,
-            29.,
-            WHITE,
-        );
-        // Shelf
+        c.fill(0., 174., 72., 510., BG);
+        c.fill(1528., 174., 72., 510., BG);
+        let m = self.mov;
+        let reveal = fade((m.content - 0.54) / 0.46);
+        let alpha_text = reveal * fade(m.intro) * (1. - m.top * 0.68);
+        let focus_x = if cards.len() >= 7 || self.index > 0 {
+            LEFT + PITCH
+        } else {
+            LEFT
+        };
+        let (title, _, subtitle) = self.info(current);
+        let x = focus_x + REST + EXTRA + 28. + (1. - reveal) * 70.;
+        let y = TOP + 194. + 64. * m.top - 20. * m.low + (1. - alpha_text) * 22.;
+        let size = match title.chars().count() {
+            0..=17 => 66.,
+            18..=30 => 53.,
+            _ => 42.,
+        };
         c.label(
-            ["Быстрый доступ", "Мои игры", "Медиа"][self.page],
-            80.,
-            569.,
-            810.,
-            54.,
-            28.,
-            4,
-            WHITE,
+            title,
+            x - 7.,
+            y,
+            1518. - x,
+            94.,
+            size,
+            5,
+            alpha(WHITE, alpha_text),
             0,
         );
-        c.text(
-            &format!("{:02}  /  {:02}", self.index + 1, cards.len()),
-            1232.,
-            572.,
-            173.,
-            49.,
-            18.,
-            false,
-            DIM,
-            2,
+        c.label(
+            subtitle,
+            x,
+            y + 92.,
+            1518. - x,
+            45.,
+            25.,
+            0,
+            alpha(TEXT, alpha_text),
+            0,
         );
-        for (i, ico) in ['\u{e76b}', '\u{e76c}'].iter().enumerate() {
-            let x = 1443. + i as f32 * 52.;
-            c.disc(x, 597., 19., 0x24ffffff);
-            c.ring(x, 597., 19., 1., 0x30ffffff);
-            c.icon(*ico, x, 597., 16., WHITE);
+        self.shortcuts(c);
+        self.footer(c);
+        if m.intro < 1. {
+            c.fill(0., 0., 1600., 900., alpha(BG, 1. - fade(m.intro)));
         }
-        for (i, &k) in visible.iter().enumerate() {
-            let x = X + STEP * i as f32;
-            let s = self.info(k);
-            let y = TY;
-            let a = x + TW / 2.;
-            let b = y + 52.;
-            c.clip(x, y, TW, TH, 16.);
-            c.fade(x - 1., y - 1., TW + 2., TH + 2., s.colors.0, s.colors.1, 2);
-            if k == Helios {
-                c.picture(&self.art, x, y, TW, TH);
-                c.gradient(x, y + 42., TW, 93., 0x00122031, 0xe1020b16);
-                wordmark(c, x + 23., y + 91., 0.355);
+        if self.panel != Panel::Home {
+            self.dialog(c)
+        }
+        if let Some((msg, time)) = &self.toast {
+            let remain = time.saturating_duration_since(Instant::now()).as_secs_f32();
+            let a = if self.motion {
+                fade((3.2 - remain) * 6.).min(fade(remain * 5.))
             } else {
-                if let Some(art) = cover(k) {
-                    c.picture(art, x, y, TW, TH);
-                    c.gradient(x, y + 11., TW, TH - 11., 0x00050f20, 0xf0020b1b);
-                } else {
-                    match k {
-                        YouTube => {
-                            c.round(a - 34., b - 21., 68., 45., 11., WHITE);
-                            c.poly(
-                                &[(a - 6., b - 10.), (a - 6., b + 12.), (a + 13., b + 1.)],
-                                0xffe4142b,
-                            );
-                        }
-                        Steam => {
-                            c.disc(a, b, 31., WHITE);
-                            c.disc(a + 11., b - 9., 13., 0xff184470);
-                            c.line(a + 10., b - 9., a - 9., b + 10., 16., 0xff184470);
-                            c.disc(a + 11., b - 9., 9.5, WHITE);
-                            c.disc(a + 11., b - 9., 7., 0xff184470);
-                            c.disc(a - 9., b + 10., 10., 0xff184470);
-                            c.disc(a - 9., b + 10., 7., WHITE);
-                            c.line(a - 33., b - 1., a - 9., b + 10., 9., 0xff184470);
-                            c.disc(a - 9., b + 10., 4.5, 0xff184470);
-                        }
-                        Library => {
-                            for dx in [-23., 3.] {
-                                for dy in [-23., 3.] {
-                                    c.outline(a + dx, b + dy, 19., 19., 4., 3.5, WHITE);
-                                }
-                            }
-                        }
-                        _ => c.icon(s.icon, a, b, 49., WHITE),
-                    }
+                1.
+            };
+            c.round(
+                278.,
+                805. + 14. * (1. - a),
+                1044.,
+                83.,
+                5.,
+                alpha(0xff18191b, a),
+            );
+            c.text(
+                msg,
+                295.,
+                809. + 14. * (1. - a),
+                1010.,
+                73.,
+                23.,
+                false,
+                alpha(WHITE, a),
+                1,
+            );
+        }
+    }
+    fn tile(&self, c: &Canvas, card: Card, t: &Tile) {
+        let Rect { x, y, w: s, h } = t.rect;
+        let show = t.emphasis;
+        let (start, end) = tile_color(card);
+        let hi = matches!(self.focus, Target::Tile(_));
+        // Per-tile geometry is local to the tile. The desktop is a solid colour.
+        let (a, b) = (x + s * 0.5, y + s * 0.5);
+        if show > 0. {
+            for (d, k) in [(10., 0x0a000000), (6., 0x0e000000), (3., 0x15000000)] {
+                c.fill(x - d, y - d * 0.35, s + d * 2., h + d * 2., alpha(k, show));
+            }
+        }
+        c.fade(x, y, s, s, start, end, 2);
+        let picture = self
+            .art_path(card)
+            .and_then(|p| self.covers.get(p))
+            .and_then(|v| v.as_ref());
+        if let Some(pic) = picture {
+            let icon = matches!(card,Game(i) if self.games[i].art.is_none());
+            if icon {
+                c.picture(pic, a - s * 0.19, b - s * 0.19, s * 0.38, s * 0.38)
+            } else {
+                c.picture(pic, x, y, s, s)
+            }
+        } else {
+            if !matches!(card, YouTube | Steam | Add) {
+                c.clip(x, y, s, s, 0.);
+                for j in 0..6 {
+                    c.ring(
+                        x + s * 1.19,
+                        y + s * 1.34,
+                        s * (0.82 + j as f32 * 0.044),
+                        s * 0.004,
+                        0x18ffffff,
+                    )
                 }
+                c.reset();
+            }
+            draw_icon(c, card, a, b, s);
+            if let Game(i) = card {
                 c.text(
-                    s.title,
-                    x + 13.,
-                    y + 82.,
-                    TW - 26.,
-                    45.,
-                    19.,
+                    &self.games[i].title,
+                    x + 8.,
+                    y + s * 0.754,
+                    s - 16.,
+                    s * 0.22,
+                    18.,
                     true,
                     WHITE,
                     1,
                 );
             }
-            c.reset();
-            c.outline(x, y, TW, TH, 16., 1., 0x36ffffff);
-            if k == active {
-                let focused = matches!(self.focus, Target::Tile(_));
-                c.outline(
-                    x - 6.,
-                    y - 6.,
-                    TW + 12.,
-                    TH + 12.,
-                    21.,
-                    if focused { 3.5 } else { 2. },
-                    if focused { WHITE } else { 0x75ffffff },
+        }
+        c.outline(x + 0.5, y + 0.5, s - 1., s - 1., 0., 1., 0x20ffffff);
+        if show > 0.001 {
+            let bar = BAR * show;
+            c.fill(x, y + s - 0.2, s, bar + 0.2, 0xff535558);
+            if bar >= 34. {
+                c.label(
+                    self.info(card).1,
+                    x,
+                    y + s - 2.,
+                    s,
+                    bar + 1.,
+                    27.,
+                    0,
+                    alpha(WHITE, (show - 0.60) * 2.5),
+                    1,
                 );
             }
+            c.outline(
+                x - 3.5,
+                y - 3.5,
+                s + 7.,
+                h + 7.,
+                1.,
+                2.8,
+                alpha(WHITE, show * if hi { 1. } else { 0.3 }),
+            );
         }
-        c.line(85., 815., 1515., 815., 1., 0x36d2e5f6);
-        let tips = if self.pad {
-            [
-                ("◀ ▶", "Выбор"),
-                ("A", "Открыть"),
-                ("B", "Назад"),
-                ("Y", "YouTube"),
-                ("LB RB", "Разделы"),
-            ]
-        } else {
-            [
-                ("←  →", "Выбор"),
-                ("Enter", "Открыть"),
-                ("Esc", "Назад"),
-                ("Y", "YouTube"),
-                ("F11", "Экран"),
-            ]
-        };
-        let mut x = 85.;
-        for (i, (key, text)) in tips.iter().enumerate() {
-            let w = match key.len() {
-                1 => 34.,
-                3 => 50.,
-                5 => 64.,
-                _ => 62.,
-            };
-            c.round(x, 841., w, 31., 7., 0x12d4f7ff);
-            c.outline(x, 841., w, 31., 7., 1., 0x70c1deed);
-            c.text(key, x, 840., w, 31., 16., true, WHITE, 1);
-            c.text(text, x + w + 8., 834., 128., 43., 18., false, DIM, 0);
-            x += w + [100., 120., 99., 124., 104.][i];
+        if self.mov.top > 0. || self.mov.low > 0. {
+            c.fill(
+                x - 5.,
+                y - 5.,
+                s + 10.,
+                h + 10.,
+                alpha(BG, self.mov.top * 0.49 + self.mov.low * 0.16),
+            );
+        }
+    }
+    fn header(&self, c: &Canvas) {
+        let top = self.mov.top;
+        saturn(c, 111., 73., 27.);
+        c.label("O R B I T", 150., 42., 186., 60., 25., 4, WHITE, 0);
+        let labels = [
+            "Главная",
+            "Игры",
+            "Медиа",
+            "Поиск YouTube",
+            "Управление",
+            "Настройки",
+            "Выход",
+        ];
+        let icons = [
+            '\u{e80f}', '\u{e7fc}', '\u{e8b2}', '\u{e721}', '\u{e897}', '\u{e713}', '\u{e7e8}',
+        ];
+        for (i, ico) in icons.iter().enumerate() {
+            let x = TOOL_X + i as f32 * TOOL_STEP;
+            let h = top * (1. - (self.mov.spot - i as f32).abs()).max(0.);
+            let y = 74. + 19. * top;
+            if h > 0.1 {
+                c.disc(x, y, 39., alpha(0x24ffffff, h));
+            }
+            c.icon(
+                *ico,
+                x,
+                y,
+                32. + 9. * h,
+                if i == self.page || h > 0.15 {
+                    WHITE
+                } else {
+                    0xffd6d8dc
+                },
+            );
+            if i == self.page {
+                c.round(x - 12., y + 32., 24., 3., 1.5, alpha(WHITE, 1. - top));
+            }
+            if let Target::Tool(idx) = self.focus {
+                if idx == i {
+                    c.label(
+                        labels[i],
+                        x - 165.,
+                        y + 46.,
+                        330.,
+                        52.,
+                        27.,
+                        6,
+                        alpha(WHITE, top),
+                        1,
+                    )
+                }
+            }
         }
         c.icon(
             if self.pad { '\u{e7fc}' } else { '\u{e765}' },
-            if self.pad { 1399. } else { 1367. },
-            855.,
-            27.,
-            DIM,
+            1325.,
+            74.,
+            31.,
+            WHITE,
         );
-        c.text(
-            if self.pad {
-                "Геймпад"
-            } else {
-                "Клавиатура"
-            },
-            1390.,
-            834.,
-            128.,
-            43.,
-            18.,
-            false,
-            DIM,
-            2,
-        );
-        if self.panel != Panel::Home {
-            self.dialog(c)
+        c.disc(1350., 59., 4.5, 0xff71e4a9);
+        c.label(&self.time, 1378., 36., 142., 70., 36., 6, WHITE, 2);
+    }
+    fn shortcuts(&self, c: &Canvas) {
+        let a = fade(self.mov.content) * (1. - self.mov.top);
+        if a <= 0.01 {
+            return;
         }
-        if let Some((msg, _)) = &self.toast {
-            c.round(278., 812., 1044., 70., 24., 0xfe18384c);
-            c.outline(278., 812., 1044., 70., 24., 1., 0x9998eafe);
-            c.text(msg, 295., 813., 1010., 64., 23., true, WHITE, 1);
+        let y = 605. + (1. - a) * 10. + self.mov.top * 52.;
+        chevron(c, SHORT_X + 12., y + 3., 10., alpha(DIM, a));
+        c.label(
+            "Быстрые действия",
+            SHORT_X + 33.,
+            y - 22.,
+            470.,
+            47.,
+            23.,
+            6,
+            alpha(TEXT, a),
+            0,
+        );
+        for (i, q) in self.quick().iter().enumerate() {
+            let Rect { x, y, w, h } = Self::shortcut(i);
+            let (ch, label) = q.spec();
+            let y = y + (1. - a) * 14. + self.mov.top * 52.;
+            let on = self.focus == Target::Quick(i);
+            c.fill(
+                x,
+                y,
+                w,
+                h,
+                alpha(if on { 0xffe9edf1 } else { 0x13ffffff }, a),
+            );
+            if on {
+                c.outline(x - 4., y - 4., w + 8., h + 8., 0., 2., WHITE)
+            }
+            let col = alpha(if on { INK } else { WHITE }, a);
+            if matches!(q, Quick::Subs) {
+                let (cx, cy) = (x + 41., y + h * 0.5);
+                c.outline(cx - 13., cy - 6., 26., 19., 2., 1.8, col);
+                c.stroke(cx - 9., cy - 10.5, cx + 9., cy - 10.5, 1.75, col);
+                c.stroke(cx - 6., cy - 14.5, cx + 6., cy - 14.5, 1.75, col);
+                c.poly(
+                    &[(cx - 3., cy - 1.), (cx - 3., cy + 8.), (cx + 5., cy + 3.5)],
+                    col,
+                );
+            } else {
+                c.icon(ch, x + 42., y + h * 0.5, 27., col);
+            }
+            c.label(label, x + 68., y - 1., w - 76., h, 23., 0, col, 0);
+        }
+    }
+    fn footer(&self, c: &Canvas) {
+        let (a, b) = if self.panel != Panel::Home {
+            ("Выбрать", "Назад")
+        } else if matches!(self.focus, Target::Tile(_)) {
+            (
+                "Открыть",
+                if self.page == 0 {
+                    "Выход"
+                } else {
+                    "Назад"
+                },
+            )
+        } else {
+            ("Выбрать", "Назад")
+        };
+        let keys = if self.pad {
+            [("A", a), ("B", b), ("LB  RB", "Разделы"), ("Y", "YouTube")]
+        } else {
+            [
+                ("Enter", a),
+                ("Esc", b),
+                ("Tab", "Разделы"),
+                ("F11", "Полный экран"),
+            ]
+        };
+        let mut x = LEFT;
+        for (i, (key, label)) in keys.iter().enumerate() {
+            let w = if key.len() == 1 {
+                33.
+            } else if key.len() <= 3 {
+                52.
+            } else {
+                72.
+            };
+            if self.pad && key.len() == 1 {
+                let col = [0xff9cebb1, 0xffff9996, WHITE, 0xffffdb8b][i];
+                c.ring(x + 16., 846., 15., 2., col);
+                c.text(key, x, 828., 32., 34., 18., true, col, 1)
+            } else {
+                c.outline(x, 831., w, 30., 4., 1.5, 0xe2e5e8ea);
+                c.text(key, x, 827., w, 36., 18., false, WHITE, 1);
+            }
+            c.label(label, x + w + 9., 819., 213., 50., 21., 6, WHITE, 0);
+            x += w + [141., 115., 143., 160.][i];
+        }
+        let len = self.cards().len();
+        if len <= 12 {
+            for i in 0..len {
+                let selected = self.index == i;
+                c.disc(
+                    1509. - (len - 1 - i) as f32 * 23.,
+                    846.,
+                    if selected { 5.3 } else { 3.4 },
+                    if selected { WHITE } else { 0x66ffffff },
+                );
+            }
+        } else {
+            c.label(
+                &format!("{}  /  {}", self.index + 1, len),
+                1300.,
+                818.,
+                222.,
+                50.,
+                22.,
+                0,
+                WHITE,
+                2,
+            );
         }
     }
 }
-fn wordmark(c: &Canvas, x: f32, y: f32, s: f32) {
-    let poly = |pts: &[(i32, i32)]| {
-        let q = pts
-            .iter()
-            .map(|&(a, b)| {
-                (
-                    x + (a as f32 + 0.19 * (72 - b) as f32) * s,
-                    y + b as f32 * s,
-                )
-            })
-            .collect::<Vec<_>>();
-        c.poly(&q, WHITE);
-    };
-    poly(&[
-        (0, 0),
-        (17, 0),
-        (17, 28),
-        (63, 28),
-        (63, 0),
-        (80, 0),
-        (80, 72),
-        (63, 72),
-        (63, 42),
-        (17, 42),
-        (17, 72),
-        (0, 72),
-    ]);
-    poly(&[(97, 0), (173, 0), (173, 14), (97, 14)]);
-    poly(&[
-        (97, 29),
-        (165, 29),
-        (165, 42),
-        (113, 42),
-        (113, 58),
-        (173, 58),
-        (173, 72),
-        (97, 72),
-    ]);
-    poly(&[
-        (190, 0),
-        (207, 0),
-        (207, 58),
-        (263, 58),
-        (263, 72),
-        (190, 72),
-    ]);
-    poly(&[(278, 0), (295, 0), (295, 72), (278, 72)]);
-    poly(&[
-        (312, 14),
-        (326, 0),
-        (388, 0),
-        (402, 14),
-        (402, 58),
-        (388, 72),
-        (326, 72),
-        (312, 58),
-        (312, 13),
-        (329, 13),
-        (329, 52),
-        (335, 58),
-        (379, 58),
-        (385, 52),
-        (385, 20),
-        (379, 14),
-        (329, 14),
-    ]);
-    poly(&[
-        (500, 0),
-        (430, 0),
-        (418, 12),
-        (418, 31),
-        (430, 43),
-        (482, 43),
-        (485, 46),
-        (485, 55),
-        (482, 58),
-        (417, 58),
-        (417, 72),
-        (489, 72),
-        (502, 59),
-        (502, 40),
-        (490, 28),
-        (437, 28),
-        (434, 25),
-        (434, 17),
-        (437, 14),
-        (500, 14),
-    ]);
-}
+include!("dialog.rs");

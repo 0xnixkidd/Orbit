@@ -1,4 +1,5 @@
 use crate::{
+    embed::{Page, Viewer},
     gfx::Canvas,
     library,
     menu::{Action, Card, Menu, Panel, Target},
@@ -100,6 +101,8 @@ extern "system" {
     fn SetTimer(hwnd: H, id: usize, ms: u32, callback: usize) -> usize;
     fn SetProcessDPIAware() -> i32;
     fn GetForegroundWindow() -> H;
+    fn SetFocus(hwnd: H) -> H;
+    fn ScreenToClient(hwnd: H, pt: *mut Point) -> i32;
     fn GetAsyncKeyState(k: i32) -> i16;
     fn GetCursorPos(pos: *mut Point) -> i32;
     fn MonitorFromPoint(pt: Point, flag: u32) -> H;
@@ -179,7 +182,7 @@ unsafe fn bounds(m: H, full: bool) -> (i32, i32, i32, i32) {
     let width = ((r.right - r.left) * 84 / 100)
         .min((r.bottom - r.top) * 14 / 10)
         .min(1600);
-    let height = width * 9 / 16 + 36;
+    let height = width * 9 / 16;
     (
         (r.left + r.right - width) / 2,
         (r.top + r.bottom - height) / 2,
@@ -197,13 +200,61 @@ unsafe fn set_full(hwnd: H, full: bool) {
     } else {
         0
     };
-    let style = if full {
-        0x80000000u32 as isize
-    } else {
-        0x00cf0000
-    };
+    // A borderless popup in both modes. Never paint over the embedded player.
+    let style = 0x82000000u32 as isize;
     SetWindowLongPtrW(hwnd, -16, style | visible);
     SetWindowPos(hwnd, 0, x, y, w, h, 0x0020 | 0x0010 | 0x0004);
+}
+fn pref_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("OrbitTV/motion.txt"))
+}
+fn uninstaller() -> Option<std::path::PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    let base = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let dir = base.join("Programs/OrbitTV");
+    if !base.is_absolute() || std::env::current_exe().ok()? != dir.join("Orbit.exe") {
+        return None;
+    }
+    let uninstaller = dir.join("Uninstall.exe");
+    let file = uninstaller.symlink_metadata().ok()?;
+    (file.is_file() && file.file_attributes() & 0x400 == 0).then_some(uninstaller)
+}
+fn uninstall(installed: bool, erase: bool) -> Result<(), String> {
+    let wizard = if installed {
+        Some(
+            uninstaller()
+                .ok_or("Не найден деинсталлятор. Установи Orbit поверх текущей версии.")?,
+        )
+    } else {
+        None
+    };
+    if erase && !crate::cleanup::clear() {
+        return Err("Не все данные удалось удалить. Закрой другие копии Orbit и повтори.".into());
+    }
+    if let Some(exe) = wizard {
+        std::process::Command::new(exe)
+            .arg("/S")
+            .arg("/FROMORBIT")
+            .spawn()
+            .map_err(|_| "Не удалось запустить удаление Orbit.")?;
+    } else if system::autostart() {
+        system::set_autostart(false)?;
+    }
+    Ok(())
+}
+fn motion_enabled() -> bool {
+    pref_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_none_or(|s| s.trim() != "off")
+}
+fn save_motion(enabled: bool) -> Result<(), String> {
+    let p = pref_file().ok_or("Не удалось найти папку настроек.")?;
+    std::fs::create_dir_all(p.parent().unwrap())
+        .and_then(|_| std::fs::write(p, if enabled { "on" } else { "off" }))
+        .map_err(|_| "Не удалось сохранить настройки анимации.".to_owned())
 }
 fn scan() -> Receiver<Vec<library::Game>> {
     let (tx, rx) = channel();
@@ -214,6 +265,9 @@ fn scan() -> Receiver<Vec<library::Game>> {
 }
 struct Controller {
     app: Menu,
+    viewer: Option<Viewer>,
+    browser: Option<crate::browser::Browser>,
+    imported: Option<std::path::PathBuf>,
     incoming: Option<Receiver<Vec<library::Game>>>,
     last_pad: u16,
     repeat: Instant,
@@ -225,6 +279,9 @@ impl Controller {
         let now = Instant::now();
         Self {
             app: Menu::new(),
+            viewer: None,
+            browser: None,
+            imported: None,
             incoming: None,
             last_pad: 0,
             repeat: now,
@@ -241,6 +298,19 @@ impl Controller {
         let mut refresh = false;
         let result = match what {
             Quit => return true,
+            Uninstall { erase } => {
+                if m.panel != Panel::Uninstall {
+                    return false;
+                }
+                m.close();
+                match uninstall(m.installed, erase) {
+                    Ok(()) => return true,
+                    Err(e) => {
+                        refresh = true;
+                        Err(e)
+                    }
+                }
+            }
             None => return false,
             Fullscreen => {
                 m.fullscreen = !m.fullscreen;
@@ -255,10 +325,25 @@ impl Controller {
                     "Автозапуск выключен"
                 })
             }),
-            Submit => {
-                let r = library::youtube(&m.query);
-                m.close();
-                r
+            Subscriptions | History | Submit | Do(Card::YouTube) => {
+                let url = match what {
+                    Subscriptions => "https://www.youtube.com/feed/subscriptions".to_owned(),
+                    History => "https://www.youtube.com/feed/history".to_owned(),
+                    Submit => {
+                        m.close();
+                        library::youtube_url(&m.query)
+                    }
+                    _ => library::youtube_url(""),
+                };
+                self.viewer = Some(Viewer::open(hwnd, Page::Site(url)));
+                Ok(())
+            }
+            Motion => {
+                let enabled = !m.motion;
+                save_motion(enabled).map(|_| {
+                    m.motion = enabled;
+                    m.settle();
+                })
             }
             Forget => {
                 let r = if let Card::Game(i) = m.current() {
@@ -278,23 +363,17 @@ impl Controller {
                 r
             }
             Do(card) => match card {
-                Card::YouTube => library::youtube(""),
                 Card::Steam => library::steam(),
                 Card::Game(i) => library::launch(&m.games[i]),
                 Card::Video | Card::Music => {
-                    if let Some(p) = system::pick_media(hwnd, card == Card::Music) {
-                        system::open_media(&p)
-                    } else {
-                        Ok(())
-                    }
+                    self.browser = Some(crate::browser::Browser::open_media(card == Card::Music));
+                    m.toast = Option::None;
+                    Ok(())
                 }
                 Card::Add => {
-                    if let Some(p) = system::pick_game(hwnd) {
-                        refresh = true;
-                        library::add(&p).map(|_| m.notice("Игра добавлена"))
-                    } else {
-                        Ok(())
-                    }
+                    self.browser = Some(crate::browser::Browser::open());
+                    m.toast = Option::None;
+                    Ok(())
                 }
                 Card::Scan => {
                     refresh = true;
@@ -313,16 +392,20 @@ impl Controller {
         false
     }
     fn key(&mut self, k: usize, shift: bool) -> Action {
-        let m = &mut self.app;
-        if m.playing {
-            match k {
-                27 => m.close(),
-                13 | 32 | 80 => m.flight.action(),
-                122 => return Action::Fullscreen,
-                _ => {}
+        if let Some(viewer) = &mut self.viewer {
+            viewer.key(k);
+            return Action::None;
+        }
+        if let Some(b) = &mut self.browser {
+            if k == 122 {
+                return Action::Fullscreen;
+            }
+            if b.key(k) {
+                self.browser = None;
             }
             return Action::None;
         }
+        let m = &mut self.app;
         match k {
             27 => m.back(),
             13 => return m.activate(m.focus),
@@ -348,6 +431,9 @@ impl Controller {
         Action::None
     }
     fn text(&mut self, unit: usize) {
+        if self.viewer.is_some() || self.browser.is_some() {
+            return;
+        }
         if self.app.panel == Panel::SearchBox && self.app.query.chars().count() < 150 {
             if let Some(ch) = char::from_u32(unit as u32).filter(|c| !c.is_control()) {
                 self.app.query.push(ch);
@@ -360,6 +446,24 @@ impl Controller {
         let dt = (now - self.last_tick).as_secs_f32().min(0.12);
         self.last_tick = now;
         let mut dirty = false;
+        if let Some(v) = &mut self.viewer {
+            dirty |= v.tick();
+        } else if let Some(b) = &mut self.browser {
+            let (redraw, added) = b.tick(dt, self.app.motion && active);
+            dirty |= redraw;
+            if let Some((n, path)) = added {
+                self.browser = None;
+                self.app.goto(1);
+                self.imported = Some(path);
+                self.reload();
+                self.app.notice(if n == 0 {
+                    "Игра уже в библиотеке".to_owned()
+                } else {
+                    format!("Добавлено игр — {n}")
+                });
+                dirty = true;
+            }
+        }
         // Don't replace the selected item underneath a confirmation dialog.
         if let Some(rx) = self
             .incoming
@@ -369,6 +473,15 @@ impl Controller {
             match rx.try_recv() {
                 Ok(items) => {
                     self.app.library(items);
+                    if let Some(p) = self.imported.take() {
+                        if self.app.page == 1 {
+                            if let Some(i) = self.app.games.iter().position(
+                                |g| matches!(&g.kind,library::GameKind::Local(q) if q==&p),
+                            ) {
+                                self.app.choose(i);
+                            }
+                        }
+                    }
                     self.incoming = None;
                     dirty = true;
                 }
@@ -385,9 +498,8 @@ impl Controller {
             dirty = true;
         }
         if !active {
-            if self.app.playing {
-                self.app.flight.pause();
-            }
+            dirty |= self.app.animating();
+            self.app.settle();
             self.last_pad = 0xffff;
             return (dirty, Action::None);
         }
@@ -412,27 +524,20 @@ impl Controller {
             self.repeat = now + Duration::from_millis(145)
         }
         self.last_pad = p;
-        if self.app.playing {
-            let held = |a: i32, b: i32, mask: u16| {
-                if p & mask != 0 || unsafe { GetAsyncKeyState(a) < 0 || GetAsyncKeyState(b) < 0 } {
-                    1.
-                } else {
-                    0.
-                }
-            };
-            self.app.flight.tick(
-                dt,
-                held(39, 68, 8) - held(37, 65, 4),
-                held(40, 83, 2) - held(38, 87, 1),
-            );
-            dirty = true;
-        }
+        dirty |= self.app.tick(dt);
         let buttons = [
             (0x2000, 27),
             (0x1000, 13),
             (0x0010, 13),
             (0x8000, 89),
-            (0x4000, 122),
+            (
+                0x4000,
+                if self.browser.is_some() && self.viewer.is_none() {
+                    88
+                } else {
+                    122
+                },
+            ),
             (0x100, 33),
             (0x200, 34),
             (1, 38),
@@ -474,7 +579,7 @@ unsafe fn create(name: &[u16], screen: &Canvas) -> H {
         0,
         name.as_ptr(),
         w("Orbit").as_ptr(),
-        0x80000000,
+        0x82000000,
         x,
         y,
         width,
@@ -499,9 +604,16 @@ pub fn run() {
         SetProcessDPIAware();
         let com = CoInitializeEx(0, 2);
         let engine = crate::gfx::Engine::init();
-        let c = Canvas::new();
+        let mut pt = Point::default();
+        GetCursorPos(&mut pt);
+        let (_, _, width, height) = bounds(MonitorFromPoint(pt, 2), true);
+        let mut output_size = (width, height);
+        let mut c = Canvas::for_size(width, height);
         let mut ctl = Controller::new();
+        ctl.app.installed = uninstaller().is_some();
         ctl.app.autorun = system::autostart();
+        ctl.app.motion = motion_enabled();
+        ctl.app.intro();
         ctl.app.render(&c);
         let hwnd = create(&name, &c);
         if hwnd == 0 {
@@ -516,7 +628,7 @@ pub fn run() {
         ctl.reload();
         ShowWindow(hwnd, 5);
         UpdateWindow(hwnd);
-        let mut interval = 40;
+        let mut interval = 16;
         SetTimer(hwnd, 1, interval, 0);
         let mut msg = Message::default();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
@@ -526,10 +638,19 @@ pub fn run() {
             let active = GetForegroundWindow() == hwnd;
             if msg.hwnd == hwnd {
                 match msg.id {
-                    0x113 => {
+                    0x113 if msg.key == 1 => {
                         let (changed, action) =
                             ctl.tick(active, if active { system::pad() } else { None });
                         dirty = changed;
+                        if active {
+                            if let Some(v) = &mut ctl.viewer {
+                                let mut pt = Point::default();
+                                if GetCursorPos(&mut pt) != 0 && ScreenToClient(hwnd, &mut pt) != 0
+                                {
+                                    dirty |= v.mouse_edge(pt.x, pt.y, output_size.0);
+                                }
+                            }
+                        }
                         act = action;
                         dispatch = false;
                     }
@@ -552,30 +673,40 @@ pub fn run() {
                     }
                     0x202 => {
                         let (width, height) = size(hwnd);
-                        let x = (msg.data as i16) as f32 * 1600. / width as f32;
-                        let y = ((msg.data >> 16) as i16) as f32 * 900. / height as f32;
-                        if ctl.app.playing {
-                            ctl.app.flight.action();
-                            dirty = true
+                        let (x, y) = c.virtual_point(
+                            msg.data as i16 as f32,
+                            (msg.data >> 16) as i16 as f32,
+                            width,
+                            height,
+                        );
+                        if let Some(viewer) = &mut ctl.viewer {
+                            viewer.click(x, y);
+                            dirty = true;
+                        } else if let Some(b) = &mut ctl.browser {
+                            if b.click(x, y) {
+                                ctl.browser = None;
+                            }
+                            dirty = true;
                         } else if let Some(t) = ctl.app.hit(x, y) {
                             act = ctl.app.activate(t);
                             dirty = true
                         }
                         dispatch = false;
                     }
-                    0x20a if ctl.app.panel == Panel::Home => {
-                        ctl.app
-                            .step(if ((msg.key >> 16) as i16) > 0 { -1 } else { 1 });
+                    0x20a if ctl.viewer.is_none() && ctl.app.panel == Panel::Home => {
+                        let up = ((msg.key >> 16) as i16) > 0;
+                        if ctl.browser.is_some() {
+                            ctl.key(if up { 38 } else { 40 }, false);
+                        } else {
+                            ctl.app.step(if up { -1 } else { 1 });
+                        }
                         dirty = true;
                     }
                     0x205 => {
-                        ctl.app.back();
+                        ctl.key(27, false);
                         dirty = true
                     }
-                    0x0008 if ctl.app.playing => {
-                        ctl.app.flight.pause();
-                        dirty = true
-                    }
+
                     _ => {}
                 }
             }
@@ -587,10 +718,46 @@ pub fn run() {
                 DestroyWindow(hwnd);
                 break;
             }
+            if ctl.viewer.as_ref().is_some_and(|v| v.close) {
+                ctl.viewer = None;
+                if active {
+                    SetFocus(hwnd);
+                }
+                dirty = true;
+            } else if ctl.viewer.is_none() {
+                if let Some((p, music)) = ctl.browser.as_mut().and_then(|b| b.take_media()) {
+                    ctl.viewer = Some(Viewer::open(hwnd, Page::Media(p, music)));
+                    dirty = true;
+                }
+            }
+            if msg.hwnd == hwnd && msg.id == 0x113 && active && IsIconic(hwnd) == 0 {
+                let sz = size(hwnd);
+                if sz != output_size && sz.0 > 64 && sz.1 > 64 {
+                    let new_canvas = Canvas::for_size(sz.0, sz.1);
+                    SCREEN.set(null());
+                    c = new_canvas;
+                    SCREEN.set(&c);
+                    output_size = sz;
+                    dirty = true;
+                }
+            }
+            let anim = ctl.viewer.is_none()
+                && ((ctl.app.motion && ctl.browser.as_ref().is_some_and(|b| b.animate()))
+                    || ctl.app.animating()
+                    || ctl.app.motion
+                        && ctl.app.toast.as_ref().is_some_and(|(_, until)| {
+                            let t = until
+                                .saturating_duration_since(Instant::now())
+                                .as_secs_f32();
+                            !(0.21..=3.03).contains(&t)
+                        }));
+            if anim && active && msg.hwnd == hwnd && msg.id == 0x113 {
+                dirty = true;
+            }
             let next = if !active {
                 300
-            } else if ctl.app.playing {
-                20
+            } else if anim {
+                16
             } else {
                 40
             };
@@ -599,8 +766,15 @@ pub fn run() {
                 SetTimer(hwnd, 1, next, 0);
             }
             if dirty {
-                FAST.set(ctl.app.playing);
-                ctl.app.render(&c);
+                FAST.set(false);
+                if let Some(v) = &ctl.viewer {
+                    v.render(&c, ctl.app.pad);
+                    v.layout(output_size.0, output_size.1, active);
+                } else if let Some(b) = &ctl.browser {
+                    b.render(&c, ctl.app.pad)
+                } else {
+                    ctl.app.render(&c);
+                }
                 InvalidateRect(hwnd, null(), 0);
                 UpdateWindow(hwnd);
             }

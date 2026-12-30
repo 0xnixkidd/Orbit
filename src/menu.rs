@@ -10,33 +10,37 @@ use std::{
 };
 
 const WHITE: u32 = 0xffffffff;
-const ICE: u32 = 0xff9eeaff;
-const DIM: u32 = 0xffc0d0df;
-const INK: u32 = 0xff08192c;
-const BASE: u32 = 0xff060f1b;
-const X: f32 = 85.;
-const STEP: f32 = 241.;
-const TW: f32 = 224.;
-const TY: f32 = 643.;
-const TH: f32 = 135.;
-const LOGO: &[u8] = include_bytes!("../assets/helios.png");
-include!("screen.rs");
+const TEXT: u32 = 0xffdfe0e3;
+const DIM: u32 = 0xffc0c2c5;
+const BG: u32 = 0xff37383b;
+const INK: u32 = 0xff212225;
+const SKY: u32 = 0xffa3dfff;
+const TOP: f32 = 204.;
+const LEFT: f32 = 84.;
+const PITCH: f32 = 190.;
+const REST: f32 = 174.;
+const EXTRA: f32 = 118.;
+const BAR: f32 = 58.;
+const SHORT_X: f32 = 274.;
+const SHORT_Y: f32 = 655.;
+const TOOL_X: f32 = 475.;
+const TOOL_STEP: f32 = 108.;
+const TOOLS: usize = 7;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Card {
-    Helios,
+    Library,
     YouTube,
     Steam,
     Video,
     Music,
-    Library,
-    Search,
     Add,
+    Search,
     Scan,
     Game(usize),
 }
 use Card::*;
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Panel {
     Home,
     Settings,
@@ -44,37 +48,152 @@ pub enum Panel {
     Exit,
     Help,
     Remove,
-    Playing,
+    Uninstall,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Target {
-    Tab(usize),
     Tool(usize),
     Tile(usize),
-    Primary,
-    Secondary,
+    Quick(usize),
     Choice(usize),
-    Prev,
-    Next,
     Close,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Action {
     None,
     Quit,
+    Uninstall { erase: bool },
     Fullscreen,
     Do(Card),
     Auto,
     Forget,
     Submit,
+    Subscriptions,
+    History,
+    Motion,
 }
-struct Info<'a> {
-    title: &'a str,
-    desc: &'a str,
-    theme: &'a str,
-    verb: &'a str,
-    icon: char,
-    colors: (u32, u32),
+#[derive(Clone, Copy)]
+enum Quick {
+    Find,
+    Subs,
+    History,
+    All,
+    New,
+    Refresh,
+    Big,
+    Videos,
+    Tracks,
+    Detach,
+    Keys,
+    Media,
+}
+impl Quick {
+    fn spec(self) -> (char, &'static str) {
+        match self {
+            Self::Find => ('\u{e721}', "Найти видео"),
+            Self::Subs => ('\u{e8f7}', "Подписки"),
+            Self::History => ('\u{e81c}', "История"),
+            Self::All => ('\u{e8a9}', "Библиотека"),
+            Self::New => ('\u{e710}', "Добавить игру"),
+            Self::Refresh => ('\u{e72c}', "Обновить"),
+            Self::Big => ('\u{e7fc}', "Steam"),
+            Self::Videos => ('\u{e8b2}', "Открыть видео"),
+            Self::Tracks => ('\u{e8d6}', "Открыть музыку"),
+            Self::Detach => ('\u{e74d}', "Убрать из списка"),
+            Self::Keys => ('\u{e765}', "Управление"),
+            Self::Media => ('\u{e768}', "Мультимедиа"),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+impl Rect {
+    fn has(self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+}
+#[derive(Clone, Copy)]
+struct Tile {
+    index: usize,
+    rect: Rect,
+    emphasis: f32,
+}
+fn fade(v: f32) -> f32 {
+    let t = v.clamp(0., 1.);
+    1. - (1. - t).powi(3)
+}
+// A moving focus position drives both tile size and placement. Reversing a
+// scroll starts at its present visual position, including during key repeat.
+#[derive(Clone, Copy)]
+struct Motion {
+    start: f32,
+    cursor: f32,
+    goal: f32,
+    travel: f32,
+    top: f32,
+    low: f32,
+    content: f32,
+    sheet: f32,
+    page: f32,
+    intro: f32,
+    spot: f32,
+}
+impl Motion {
+    fn new(index: usize) -> Self {
+        let v = index as f32;
+        Self {
+            start: v,
+            cursor: v,
+            goal: v,
+            travel: 1.,
+            top: 0.,
+            low: 0.,
+            content: 1.,
+            sheet: 1.,
+            page: 1.,
+            intro: 1.,
+            spot: 0.,
+        }
+    }
+    fn focus(&mut self, index: usize, n: usize) {
+        let mut v = index as f32;
+        if n >= 7 {
+            let len = n as f32;
+            v += ((self.cursor - v) / len).round() * len;
+        }
+        self.start = self.cursor;
+        self.goal = v;
+        self.travel = 0.;
+        self.content = 0.;
+        if (v - self.start).abs() > 3.5 {
+            self.start = v;
+            self.cursor = v;
+            self.page = 0.;
+        }
+    }
+}
+fn approach(x: &mut f32, target: f32, dt: f32) -> bool {
+    if *x == target {
+        return false;
+    }
+    *x += (target - *x) * (1. - (-dt * 21.).exp());
+    if (*x - target).abs() < 0.006 {
+        *x = target
+    }
+    true
+}
+fn clock(x: &mut f32, dt: f32) -> bool {
+    if *x >= 1. {
+        false
+    } else {
+        *x = (*x + dt).min(1.);
+        true
+    }
 }
 pub struct Menu {
     pub page: usize,
@@ -83,234 +202,298 @@ pub struct Menu {
     pub focus: Target,
     pub fullscreen: bool,
     pub autorun: bool,
+    pub installed: bool,
+    pub erase: bool,
     pub query: String,
     pub pad: bool,
     pub time: String,
     pub toast: Option<(String, Instant)>,
     pub games: Vec<LibraryGame>,
-    pub flight: crate::helios::Helios,
-    art: Image,
     covers: HashMap<PathBuf, Option<Image>>,
-    pub playing: bool,
+    mov: Motion,
+    pub motion: bool,
 }
 impl Menu {
     pub fn new() -> Self {
         Self {
             page: 0,
-            index: 0,
+            index: 1,
             panel: Panel::Home,
-            focus: Target::Tile(0),
+            focus: Target::Tile(1),
             fullscreen: true,
             autorun: false,
+            installed: false,
+            erase: false,
             query: String::new(),
             pad: false,
             time: system::time(),
             toast: None,
             games: vec![],
-            flight: crate::helios::Helios::new(),
-            art: Image::from_bytes(LOGO),
             covers: HashMap::new(),
-            playing: false,
+            mov: Motion::new(1),
+            motion: true,
         }
     }
+    pub fn intro(&mut self) {
+        if self.motion {
+            self.mov.intro = 0.
+        }
+    }
+    pub fn settle(&mut self) {
+        self.mov = Motion::new(self.index);
+        if let Target::Tool(i) = self.focus {
+            self.mov.top = 1.;
+            self.mov.spot = i as f32
+        }
+        if matches!(self.focus, Target::Quick(_)) {
+            self.mov.low = 1.
+        }
+    }
+    pub fn tick(&mut self, dt: f32) -> bool {
+        if !self.motion {
+            self.settle();
+            return false;
+        }
+        let m = &mut self.mov;
+        let mut change = false;
+        if clock(&mut m.travel, dt / 0.245) {
+            let p = m.travel;
+            m.cursor = m.start + (m.goal - m.start) * (p * p * (3. - 2. * p));
+            if m.travel == 1. {
+                m.cursor = self.index as f32;
+                m.goal = m.cursor;
+                m.start = m.cursor;
+            }
+            change = true;
+        }
+        let top = if let Target::Tool(i) = self.focus {
+            change |= approach(&mut m.spot, i as f32, dt);
+            1.
+        } else {
+            0.
+        };
+        change |= approach(&mut m.top, top, dt);
+        change |= approach(
+            &mut m.low,
+            if matches!(self.focus, Target::Quick(_)) {
+                1.
+            } else {
+                0.
+            },
+            dt,
+        );
+        change |= clock(&mut m.content, dt / 0.28);
+        change |= clock(&mut m.sheet, dt / 0.19);
+        change |= clock(&mut m.page, dt / 0.26);
+        change |= clock(&mut m.intro, dt / 0.46);
+        change
+    }
+    pub fn animating(&self) -> bool {
+        let m = &self.mov;
+        let (top, spot) = if let Target::Tool(i) = self.focus {
+            (1., i as f32)
+        } else {
+            (0., m.spot)
+        };
+        self.motion
+            && (m.travel < 1.
+                || m.content < 1.
+                || m.sheet < 1.
+                || m.page < 1.
+                || m.intro < 1.
+                || m.top != top
+                || m.spot != spot
+                || m.low
+                    != if matches!(self.focus, Target::Quick(_)) {
+                        1.
+                    } else {
+                        0.
+                    })
+    }
     pub fn library(&mut self, list: Vec<LibraryGame>) {
+        let old = self.current();
+        let prev_idx = self.index;
+        let id = if let Game(i) = old {
+            Some(self.games[i].title.clone())
+        } else {
+            None
+        };
         self.games = list;
         self.covers.clear();
-        if self.page == 1 {
-            self.goto(1)
+        let v = self.cards();
+        self.index = v
+            .iter()
+            .position(|&k| match k {
+                Game(i) => id.as_ref() == Some(&self.games[i].title),
+                _ => k == old,
+            })
+            .unwrap_or(0);
+        if self.index != prev_idx || self.current() != old {
+            if matches!(self.focus, Target::Tile(_) | Target::Quick(_)) {
+                self.focus = Target::Tile(self.index);
+            }
+            self.settle()
         }
     }
     pub fn notice(&mut self, s: impl Into<String>) {
-        self.toast = Some((s.into(), Instant::now() + Duration::from_millis(3900)))
-    }
-    fn info(&self, t: Card) -> Info<'_> {
-        let (title, desc, theme, verb, icon, colors) = match t {
-            Helios => (
-                "HELIOS",
-                "Проведи корабль сквозь кольца и набери\nмаксимум очков за 60 секунд.",
-                "А Р К А Д А     •     1  И Г Р О К",
-                "Играть",
-                '\u{e7fc}',
-                (0xffee753e, 0xff14354d),
-            ),
-            YouTube => (
-                "YouTube",
-                "Открой свои подписки и рекомендации\nили найди ролик по названию.",
-                "В И Д Е О     •     О Н Л А Й Н",
-                "Открыть",
-                '\u{e768}',
-                (0xfffe3841, 0xffc40524),
-            ),
-            Steam => (
-                "Steam",
-                "Запусти Steam в режиме Big Picture\nдля управления с дивана.",
-                "И Г Р Ы     •     С Т И М",
-                "Открыть",
-                '\u{e7fc}',
-                (0xff2081ae, 0xff102650),
-            ),
-            Video => (
-                "Видео",
-                "Выбери фильм на диске. Он откроется\nв твоём видеопроигрывателе.",
-                "М Е Д И А     •     В И Д Е О",
-                "Выбрать",
-                '\u{e8b2}',
-                (0xffab76ff, 0xff5341ba),
-            ),
-            Music => (
-                "Музыка",
-                "Выбери аудиофайл для прослушивания\nв проигрывателе Windows.",
-                "М Е Д И А     •     А У Д И О",
-                "Выбрать",
-                '\u{e8d6}',
-                (0xffff9c58, 0xffcf3067),
-            ),
-            Library => (
-                "Все игры",
-                "Коллекция установленных игр Steam\nи добавленных вручную приложений.",
-                "И Г Р Ы     •     К О Л Л Е К Ц И Я",
-                "К играм",
-                '\u{e80a}',
-                (0xff416888, 0xff1c3851),
-            ),
-            Search => (
-                "Поиск YouTube",
-                "Введи название канала или ролика.\nРезультаты откроются в браузере.",
-                "В И Д Е О     •     О Н Л А Й Н",
-                "Искать",
-                '\u{e721}',
-                (0xff406887, 0xff142548),
-            ),
-            Add => (
-                "Добавить игру",
-                "Выбери файл игры с расширением .exe.\nДобавляй только знакомые программы.",
-                "И Г Р Ы     •     С  Д И С К А",
-                "Выбрать",
-                '\u{e710}',
-                (0xff347886, 0xff133448),
-            ),
-            Scan => (
-                "Обновить",
-                "Проверь установленные игры Steam\nи обнови список в Orbit.",
-                "И Г Р Ы     •     С К А Н И Р О В А Н И Е",
-                "Обновить",
-                '\u{e72c}',
-                (0xff2c475d, 0xff142b42),
-            ),
-            Game(i) => {
-                let g = &self.games[i];
-                match g.kind {
-                    GameKind::Steam(_) => (
-                        g.title.as_str(),
-                        "Игра из твоей библиотеки Steam.",
-                        "Б И Б Л И О Т Е К А     •     S T E A M",
-                        "Играть",
-                        '\u{e7fc}',
-                        (0xff268fb3, 0xff15314d),
-                    ),
-                    GameKind::Local(_) => (
-                        g.title.as_str(),
-                        "Игра на компьютере. Нажми Delete,\nчтобы убрать её из списка.",
-                        "Л О К А Л Ь Н А Я   И Г Р А",
-                        "Играть",
-                        '\u{e7fc}',
-                        (0xff32ac93, 0xff005877),
-                    ),
-                }
-            }
-        };
-        Info {
-            title,
-            desc,
-            theme,
-            verb,
-            icon,
-            colors,
-        }
+        self.toast = Some((s.into(), Instant::now() + Duration::from_millis(3200)))
     }
     pub fn cards(&self) -> Vec<Card> {
         match self.page {
-            0 => vec![Helios, YouTube, Steam, Video, Music, Library],
+            0 => [Library, YouTube, Steam]
+                .into_iter()
+                .chain((0..self.games.len().min(5)).map(Game))
+                .chain([Video, Music, Search, Add])
+                .collect(),
             1 => (0..self.games.len())
                 .map(Game)
-                .chain([Add, Steam, Scan, Helios])
+                .chain([Add, Steam, Scan])
                 .collect(),
-            _ => vec![YouTube, Search, Video, Music],
+            _ => vec![YouTube, Video, Music, Search],
         }
     }
     pub fn current(&self) -> Card {
         self.cards()[self.index]
     }
-    pub fn goto(&mut self, n: usize) {
-        self.page = n % 3;
-        self.choose(0)
+    fn info(&self, card: Card) -> (&str, &str, &str) {
+        match card {
+            Library => (
+                "Библиотека игр",
+                "Открыть",
+                "Игры Steam и добавленные вручную",
+            ),
+            YouTube => ("YouTube", "Запуск", "Видео и прямые трансляции"),
+            Steam => ("Steam", "Запуск", "Режим Big Picture"),
+            Video => ("Видео", "Открыть", "Фильмы и видео на компьютере"),
+            Music => ("Музыка", "Открыть", "Аудиофайлы на компьютере"),
+            Search => (
+                "Поиск на YouTube",
+                "Искать",
+                "По названию ролика или канала",
+            ),
+            Add => (
+                "Добавить игры",
+                "Выбрать",
+                "Выбери папку для поиска игр или отдельный файл .exe",
+            ),
+            Scan => (
+                "Обновить библиотеку",
+                "Обновить",
+                "Поиск установленных игр Steam",
+            ),
+            Game(i) => (
+                &self.games[i].title,
+                "Запуск",
+                if matches!(self.games[i].kind, GameKind::Steam(_)) {
+                    "Игра Steam"
+                } else {
+                    "Игра на компьютере"
+                },
+            ),
+        }
     }
-    pub fn choose(&mut self, i: usize) {
-        self.index = i % self.cards().len();
-        self.focus = Target::Tile(self.index)
+    fn quick(&self) -> [Quick; 3] {
+        use Quick::*;
+        match self.current() {
+            YouTube | Search => [Find, Subs, History],
+            Steam => [All, New, Refresh],
+            Video => [Tracks, Find, Media],
+            Music => [Videos, Find, Media],
+            Library => [New, Big, Refresh],
+            Add => [All, Big, Refresh],
+            Scan => [All, Big, New],
+            Game(i) if matches!(self.games[i].kind, GameKind::Local(_)) => [All, Detach, Keys],
+            Game(_) => [All, Big, New],
+        }
+    }
+    pub fn goto(&mut self, p: usize) {
+        self.page = p % 3;
+        self.index = if self.page == 0 { 1 } else { 0 };
+        self.focus = Target::Tile(self.index);
+        self.mov = Motion::new(self.index);
+        if self.motion {
+            self.mov.page = 0.;
+            self.mov.content = 0.;
+        }
+    }
+    pub fn choose(&mut self, k: usize) {
+        let n = self.cards().len();
+        let k = k % n;
+        if k != self.index {
+            self.mov.focus(k, n);
+        }
+        self.index = k;
+        self.focus = Target::Tile(k);
+        if !self.motion {
+            self.settle()
+        }
     }
     pub fn close(&mut self) {
         self.panel = Panel::Home;
-        self.playing = false;
-        self.choose(self.index)
+        self.focus = Target::Tile(self.index);
+        self.mov.sheet = 1.
     }
     pub fn open(&mut self, p: Panel) {
         self.panel = p;
         self.toast = None;
         self.focus = Target::Choice(0);
+        if self.motion {
+            self.mov.sheet = 0.;
+        }
         if p == Panel::SearchBox {
-            self.query.clear()
+            self.query.clear();
+        }
+        if p == Panel::Uninstall {
+            self.erase = false;
         }
     }
-    fn choice_count(&self) -> usize {
+    fn count(&self) -> usize {
         match self.panel {
-            Panel::Settings => 5,
-            Panel::SearchBox | Panel::Remove | Panel::Exit => 2,
+            Panel::Settings => 7,
+            Panel::Uninstall if self.installed => 3,
+            Panel::Uninstall => 2,
+            Panel::Remove | Panel::Exit | Panel::SearchBox => 2,
             _ => 1,
         }
     }
     pub fn navigate(&mut self, dx: i32, dy: i32) {
         use Target::*;
+        let next = |i: usize, n: usize| ((i as i32 + dx + dy).rem_euclid(n as i32)) as usize;
         if self.panel != Panel::Home {
-            let len = self.choice_count();
-            let i = if let Choice(i) = self.focus { i } else { 0 };
-            self.focus = Choice((i as i32 + dx + dy).rem_euclid(len as i32) as usize);
-            return;
-        }
-        if dy != 0 {
-            self.focus = match self.focus {
-                Tile(_) | Prev | Next if dy < 0 => Primary,
-                Primary | Secondary if dy < 0 => Tab(self.page),
-                Tab(_) | Tool(_) if dy > 0 => Primary,
-                _ => Tile(self.index),
-            };
+            self.focus = Choice(next(
+                if let Choice(i) = self.focus { i } else { 0 },
+                self.count(),
+            ));
             return;
         }
         match self.focus {
-            Tab(_) | Tool(_) => {
-                let i = match self.focus {
-                    Tab(i) => i,
-                    _ => {
-                        if let Tool(i) = self.focus {
-                            i + 3
-                        } else {
-                            0
-                        }
-                    }
-                };
-                let n = (i as i32 + dx).rem_euclid(6) as usize;
-                self.focus = if n < 3 { Tab(n) } else { Tool(n - 3) }
+            Tile(_) if dy < 0 => {
+                self.mov.spot = self.page as f32;
+                self.focus = Tool(self.page)
             }
-            Primary => self.focus = Secondary,
-            Secondary => self.focus = Primary,
-            _ => self.step(dx),
+            Tile(_) if dy > 0 => self.focus = Quick(0),
+            Tile(_) => self.step(dx),
+            Tool(i) if dx != 0 => {
+                let k = next(i, TOOLS);
+                if k.abs_diff(i) > 1 {
+                    self.mov.spot = k as f32;
+                }
+                self.focus = Tool(k);
+            }
+            Quick(i) if dx != 0 => self.focus = Quick(next(i, 3)),
+            Tool(_) if dy > 0 => self.focus = Tile(self.index),
+            Quick(_) if dy < 0 => self.focus = Tile(self.index),
+            _ => {}
+        }
+        if !self.motion {
+            self.settle()
         }
     }
     pub fn step(&mut self, d: i32) {
         self.choose((self.index as i32 + d).rem_euclid(self.cards().len() as i32) as usize)
     }
     pub fn back(&mut self) {
-        if self.panel != Panel::Home {
+        if self.panel != Panel::Home || !matches!(self.focus, Target::Tile(_)) {
             self.close()
         } else if self.page != 0 {
             self.goto(0)
@@ -332,251 +515,176 @@ impl Menu {
             Choice(i) => match (self.panel, i) {
                 (Panel::Settings, 0) => return Action::Auto,
                 (Panel::Settings, 1) => return Action::Fullscreen,
-                (Panel::Settings, 2) => {
+                (Panel::Settings, 2) => return Action::Motion,
+                (Panel::Settings, 3) => {
                     self.close();
                     self.goto(1);
                     return Action::Do(Scan);
                 }
-                (Panel::Settings, 3) => self.open(Panel::Help),
-                (Panel::Settings, 4) => self.open(Panel::Exit),
+                (Panel::Settings, 4) => self.open(Panel::Help),
+                (Panel::Settings, 5) => self.open(Panel::Uninstall),
+                (Panel::Settings, 6) => self.open(Panel::Exit),
+                (Panel::Uninstall, 0) => {
+                    self.open(Panel::Settings);
+                    self.focus = Choice(5);
+                }
+                (Panel::Uninstall, 1) if self.installed => {
+                    self.erase = !self.erase;
+                    self.focus = Choice(1);
+                }
+                (Panel::Uninstall, 1 | 2) => {
+                    return Action::Uninstall {
+                        erase: self.erase || !self.installed,
+                    }
+                }
                 (Panel::SearchBox, 0) => return Action::Submit,
                 (Panel::Exit, 1) => return Action::Quit,
                 (Panel::Remove, 1) => return Action::Forget,
                 _ => self.close(),
             },
-            Tab(i) => self.goto(i),
-            Tool(i) => self.open([Panel::SearchBox, Panel::Settings, Panel::Exit][i]),
-            Prev => self.step(-1),
-            Next => self.step(1),
-            Primary | Tile(_) => {
-                if let Tile(i) = what {
-                    self.choose(i)
+            Tool(i) => match i {
+                0..=2 => self.goto(i),
+                3 => self.open(Panel::SearchBox),
+                4 => self.open(Panel::Help),
+                5 => self.open(Panel::Settings),
+                _ => self.open(Panel::Exit),
+            },
+            Tile(i) => {
+                if i != self.index || !matches!(self.focus, Target::Tile(_)) {
+                    self.choose(i);
+                    return Action::None;
                 }
+                self.choose(i);
                 match self.current() {
                     Library => self.goto(1),
                     Search => self.open(Panel::SearchBox),
-                    Helios => {
-                        self.flight = crate::helios::Helios::new();
-                        self.open(Panel::Playing);
-                        self.playing = true
-                    }
-                    t => return Action::Do(t),
+                    c => return Action::Do(c),
                 }
             }
-            Secondary => match self.current() {
-                YouTube => self.open(Panel::SearchBox),
-                Game(i) if matches!(self.games[i].kind, GameKind::Local(_)) => self.remove(),
-                _ => self.open(Panel::Help),
+            Quick(i) => match self.quick()[i] {
+                self::Quick::Find => self.open(Panel::SearchBox),
+                self::Quick::Subs => return Action::Subscriptions,
+                self::Quick::History => return Action::History,
+                self::Quick::All => self.goto(1),
+                self::Quick::Media => self.goto(2),
+                self::Quick::Keys => self.open(Panel::Help),
+                self::Quick::Detach => self.remove(),
+                q => {
+                    return Action::Do(match q {
+                        self::Quick::New => Add,
+                        self::Quick::Refresh => Scan,
+                        self::Quick::Big => Steam,
+                        self::Quick::Videos => Video,
+                        _ => Music,
+                    })
+                }
             },
         }
         Action::None
     }
+    fn tiles(&self) -> Vec<Tile> {
+        let len = self.cards().len();
+        let wrap = len >= 7;
+        let mut out = vec![];
+        let m = self.mov;
+        let centre = m.cursor;
+        let offset = if wrap {
+            centre - 1.
+        } else {
+            (centre - 1.).max(0.)
+        };
+        let start = if wrap { centre.floor() as i32 - 2 } else { 0 };
+        let stop = if wrap { start + 9 } else { len as i32 };
+
+        let pivot = centre.floor();
+        for j in start..stop {
+            let index = j.rem_euclid(len as i32) as usize;
+            let t = (1. - (j as f32 - centre).abs()).max(0.);
+            let extra = if j as f32 > pivot + 0.5 {
+                if (j as f32 - pivot) < 1.5 {
+                    1. - (centre - pivot)
+                } else {
+                    1.
+                }
+            } else {
+                0.
+            };
+            let x = LEFT + (j as f32 - offset) * PITCH + extra * EXTRA;
+            let intro = fade((m.intro * 1.4 - 0.048 * (j - start) as f32).clamp(0., 1.));
+            let side = REST + t * EXTRA;
+            let y = TOP + m.top * 64. - m.low * 20. + (1. - intro) * 85.;
+            let rect = Rect {
+                x: x + (1. - fade(m.page)) * 58.,
+                y,
+                w: side,
+                h: side + BAR * t,
+            };
+            if x + side > 72. && x < 1528. {
+                out.push(Tile {
+                    index,
+                    rect,
+                    emphasis: t,
+                })
+            }
+        }
+        out
+    }
+    fn shortcut(i: usize) -> Rect {
+        Rect {
+            x: SHORT_X + 306. * i as f32,
+            y: SHORT_Y,
+            w: 286.,
+            h: 76.,
+        }
+    }
+    fn box_size(&self) -> (f32, f32) {
+        (
+            800.,
+            match self.panel {
+                Panel::Settings => 685.,
+                Panel::Uninstall => 530.,
+                Panel::SearchBox => 426.,
+                Panel::Help => 540.,
+                _ => 370.,
+            },
+        )
+    }
+    fn row_y(&self, i: usize) -> f32 {
+        450. + self.box_size().1 * 0.5 - 42. - (self.count() - i) as f32 * 73.
+    }
     pub fn hit(&self, x: f32, y: f32) -> Option<Target> {
-        let within = |a: f32, b: f32, w: f32, h: f32| x >= a && x < a + w && y >= b && y < b + h;
         use Target::*;
         if self.panel != Panel::Home {
-            let (_, h) = self.box_size();
-            let top = 450. - h / 2.;
-            if within(1116., top + 16., 56., 60.) {
+            let top = 450. - self.box_size().1 * 0.5;
+            if (1122.0..1189.).contains(&x) && (top + 8.0..top + 77.).contains(&y) {
                 return Some(Close);
             }
-            for i in 0..self.choice_count() {
-                if within(465., self.row_y(i), 670., 62.) {
+            for i in 0..self.count() {
+                if (450.0..1150.).contains(&x) && (self.row_y(i)..self.row_y(i) + 64.).contains(&y)
+                {
                     return Some(Choice(i));
                 }
             }
             return None;
         }
+        if (26.0..163.).contains(&y) {
+            for i in 0..TOOLS {
+                if (x - TOOL_X - i as f32 * TOOL_STEP).abs() < 51. {
+                    return Some(Tool(i));
+                }
+            }
+        }
+        for t in self.tiles() {
+            if (72.0..1528.).contains(&x) && t.rect.has(x, y) {
+                return Some(Tile(t.index));
+            }
+        }
         for i in 0..3 {
-            if within(307. + 155. * i as f32, 30., 148., 68.) {
-                return Some(Tab(i));
+            if self.mov.top < 0.85 && Self::shortcut(i).has(x, y - self.mov.top * 52.) {
+                return Some(Quick(i));
             }
-            if within(1190. + 64. * i as f32, 30., 58., 66.) {
-                return Some(Tool(i));
-            }
-        }
-        if within(X, 444., 215., 66.) {
-            return Some(Primary);
-        }
-        if within(320., 444., 66., 66.) {
-            return Some(Secondary);
-        }
-        for i in 0..6 {
-            let j = i + self.index / 6 * 6;
-            if j < self.cards().len() && within(X + i as f32 * STEP, TY, TW, TH) {
-                return Some(Tile(j));
-            }
-        }
-        if within(1422., 574., 41., 46.) {
-            return Some(Prev);
-        }
-        if within(1474., 574., 41., 46.) {
-            return Some(Next);
         }
         None
     }
-    fn box_size(&self) -> (f32, f32) {
-        (
-            760.,
-            match self.panel {
-                Panel::Settings => 538.,
-                Panel::Help => 508.,
-                Panel::SearchBox => 422.,
-                _ => 375.,
-            },
-        )
-    }
-    fn row_y(&self, i: usize) -> f32 {
-        let (_, h) = self.box_size();
-        450. + h / 2. - 47. - (self.choice_count() - i) as f32 * 74.
-    }
-    fn dialog(&self, c: &Canvas) {
-        let (w, h) = self.box_size();
-        let top = 450. - h / 2.;
-        let x = 420.;
-        c.fill(0., 0., 1600., 900., 0xb1030b16);
-        c.round(x, top, w, h, 32., 0xff102338);
-        c.outline(x, top, w, h, 32., 1.5, 0x607edafa);
-        let title = match self.panel {
-            Panel::SearchBox => "Поиск на YouTube",
-            Panel::Settings => "Настройки",
-            Panel::Exit => "Закрыть Orbit?",
-            Panel::Help => "Управление",
-            _ => "Убрать игру из списка?",
-        };
-        c.text(title, 465., top + 26., 643., 68., 38., true, WHITE, 0);
-        c.icon('\u{e711}', 1144., top + 57., 23., DIM);
-        if self.panel == Panel::SearchBox {
-            c.round(465., top + 117., 670., 69., 14., 0xff061420);
-            let typed = if self.query.is_empty() {
-                "Название ролика или канала".to_string()
-            } else {
-                self.query
-                    .chars()
-                    .rev()
-                    .take(38)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<String>()
-                    + "│"
-            };
-            c.text(
-                &typed,
-                484.,
-                top + 116.,
-                635.,
-                69.,
-                26.,
-                false,
-                if self.query.is_empty() { DIM } else { WHITE },
-                0,
-            );
-            c.outline(465., top + 117., 670., 69., 14., 2., ICE);
-        } else if self.panel == Panel::Help {
-            for (i, (a, b)) in [
-                ("Стрелки или стик", "Выбор плитки"),
-                ("Enter   /   A", "Открыть"),
-                ("Esc   /   B", "Назад"),
-                ("Tab   /   LB и RB", "Смена раздела"),
-                ("Y   /   кнопка Y", "YouTube"),
-                ("F11   /   кнопка X", "Во весь экран"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                c.text(
-                    a,
-                    465.,
-                    top + 108. + i as f32 * 43.,
-                    300.,
-                    42.,
-                    23.,
-                    true,
-                    ICE,
-                    0,
-                );
-                c.text(
-                    b,
-                    776.,
-                    top + 108. + i as f32 * 43.,
-                    348.,
-                    42.,
-                    23.,
-                    false,
-                    WHITE,
-                    0,
-                );
-            }
-        } else if self.panel != Panel::Settings {
-            c.text(
-                if self.panel == Panel::Exit {
-                    "Ты вернёшься на рабочий стол Windows."
-                } else {
-                    "Файлы игры останутся на диске."
-                },
-                465.,
-                top + 92.,
-                680.,
-                48.,
-                24.,
-                false,
-                DIM,
-                0,
-            );
-        }
-        for i in 0..self.choice_count() {
-            let y = self.row_y(i);
-            let text = match self.panel {
-                Panel::Settings => [
-                    "Автозапуск при входе в Windows",
-                    "Полный экран",
-                    "Обновить список игр",
-                    "Управление",
-                    "Закрыть Orbit",
-                ][i],
-                Panel::SearchBox => ["Искать на YouTube", "Отмена"][i],
-                Panel::Remove => ["Оставить", "Убрать из библиотеки"][i],
-                Panel::Exit => ["Продолжить", "Закрыть Orbit"][i],
-                _ => "Назад",
-            };
-            let on = self.focus == Target::Choice(i);
-            c.round(465., y, 670., 62., 14., if on { WHITE } else { 0x17bbdbef });
-            c.text(
-                text,
-                482.,
-                y,
-                532.,
-                60.,
-                24.,
-                on,
-                if on { INK } else { WHITE },
-                0,
-            );
-            if self.panel == Panel::Settings && i < 2 {
-                let v = if i == 0 {
-                    self.autorun
-                } else {
-                    self.fullscreen
-                };
-                c.round(
-                    1032.,
-                    y + 14.,
-                    77.,
-                    34.,
-                    17.,
-                    if v { 0xff217b78 } else { 0xff556575 },
-                );
-                c.disc(if v { 1092. } else { 1049. }, y + 31., 12., WHITE);
-            } else {
-                c.icon(
-                    '\u{e76c}',
-                    1091.,
-                    y + 31.,
-                    18.,
-                    if on { INK } else { WHITE },
-                );
-            }
-        }
-    }
 }
+include!("screen.rs");

@@ -1,6 +1,9 @@
 #![windows_subsystem = "windows"]
+mod browser;
+mod cleanup;
+mod discovery;
+mod embed;
 mod gfx;
-mod helios;
 mod library;
 mod menu;
 mod system;

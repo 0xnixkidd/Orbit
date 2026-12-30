@@ -1,147 +1,333 @@
 use super::*;
 use crate::gfx::Engine;
-#[test]
-fn nav_keyboard_and_search() {
-    let _engine = Engine::init();
-    let mut t = Controller::new();
-    assert_eq!(t.app.current(), Card::Helios);
-    assert_eq!(t.key(89, false), Action::Do(Card::YouTube));
-    t.key(39, false);
-    assert_eq!(t.key(13, false), Action::Do(Card::YouTube));
-    assert_eq!(t.app.hit(333., 690.), Some(Target::Tile(1)));
-    t.key(38, false);
-    t.key(39, false);
-    t.key(13, false);
-    assert_eq!(t.app.panel, Panel::SearchBox);
-    for c in "Ютуб Y?".chars() {
-        t.text(c as usize)
+
+// Optional runtime checks. A separate profile always stays in the build tree.
+fn runtime_check(page: Page, title: &str, script: &str) {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW as dispatch, PeekMessageW, TranslateMessage as translate, MSG, PM_REMOVE,
+    };
+    unsafe {
+        assert!(CoInitializeEx(0, 2) >= 0);
+        let _engine = Engine::init();
+        let canvas = Canvas::new();
+        let hwnd = create(&w(title), &canvas);
+        assert_ne!(hwnd, 0);
+        let mut v = Viewer::open(hwnd, page);
+        let start = Instant::now();
+        let mut m = MSG::default();
+        let mut probe = None;
+        let mut observed = String::new();
+        let mut success = false;
+        v.render(&canvas, false);
+        if let Some(dir) = std::env::var_os("ORBIT_SNAPSHOTS") {
+            canvas.save(
+                std::path::PathBuf::from(dir)
+                    .join(format!("{title}.png"))
+                    .to_str()
+                    .unwrap(),
+            );
+        }
+        while start.elapsed() < Duration::from_secs(39) {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = translate(&m);
+                dispatch(&m);
+            }
+            if v.tick() {
+                v.layout(1280, 720, false);
+            }
+            if let Some(error) = v.failure() {
+                observed = error.to_string();
+                break;
+            }
+            if probe.is_none() {
+                probe = v.probe(script);
+            }
+            if let Some(Ok(value)) = probe.as_ref().map(Receiver::try_recv) {
+                observed = value;
+                if observed == "true" {
+                    success = true;
+                    break;
+                }
+                probe = None;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        if success {
+            v.key(122);
+            v.layout(1280, 720, false);
+            v.key(27);
+            assert!(!v.close);
+            v.key(27);
+            assert!(v.close);
+        }
+        drop(v);
+        DestroyWindow(hwnd);
+        SCREEN.set(null());
+        CoUninitialize();
+        assert!(success, "The embedded player did not load: {observed}");
     }
-    assert_eq!(t.app.query, "Ютуб Y?");
-    t.key(8, false);
-    assert_eq!(t.app.query, "Ютуб Y");
-    assert_eq!(t.key(13, false), Action::Submit);
-    t.key(27, false);
-    t.key(9, false);
-    assert_eq!(t.app.page, 1);
-    assert_eq!(t.app.current(), Card::Add);
-    t.key(9, false);
-    assert_eq!(t.app.current(), Card::YouTube);
-    t.key(27, false);
-    assert_eq!(t.app.page, 0);
-    t.key(13, false);
-    assert!(t.app.playing);
-    t.key(13, false);
-    t.tick(false, None);
-    t.key(27, false);
-    assert!(!t.app.playing);
-    assert_eq!(t.key(122, false), Action::Fullscreen);
-    t.key(27, false);
-    assert_eq!(t.app.panel, Panel::Exit);
-    t.key(40, false);
-    assert_eq!(t.key(13, false), Action::Quit);
 }
 #[test]
-fn xinput_edge_and_disconnect() {
-    let _engine = Engine::init();
-    let mut t = Controller::new();
-    t.tick(true, Some(8));
-    assert_eq!(t.app.index, 1);
-    t.tick(true, Some(8));
-    assert_eq!(t.app.index, 1);
-    assert_eq!(t.tick(true, Some(0x1000)).1, Action::Do(Card::YouTube));
-    assert_eq!(t.tick(true, Some(0x1000)).1, Action::None);
-    assert_eq!(t.tick(true, Some(0x8000)).1, Action::Do(Card::YouTube));
-    t.tick(true, Some(0x200));
-    assert_eq!(t.app.page, 1);
-    t.tick(true, None);
-    assert!(!t.app.pad);
+#[ignore = "Requires a desktop and the installed WebView2 Runtime"]
+fn real_local_player() {
+    let p = std::env::current_dir()
+        .unwrap()
+        .join(format!("target/Тишина + 100% #{}.wav", std::process::id()));
+    // Eight seconds of PCM silence. No audio content or user files.
+    let mut f = b"RIFF".to_vec();
+    f.extend_from_slice(&64036u32.to_le_bytes());
+    f.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data");
+    f.extend_from_slice(&64000u32.to_le_bytes());
+    f.resize(64044, 128);
+    std::fs::write(&p, f).unwrap();
+    runtime_check(
+        Page::Media(p.clone(), true),
+        "OrbitTestPlayer",
+        r#"(()=>{const m=document.getElementById('music');return (m.readyState>=2 && m.duration===8 && m.currentTime>0 && document.querySelector('#track').textContent.startsWith('Тишина + 100%')) || [m.readyState,m.error?.code,document.getElementById('faultTitle').textContent]})()"#,
+    );
+    std::fs::remove_file(p).unwrap();
 }
 #[test]
-fn paging_and_settings() {
+#[ignore = "Requests the public YouTube home page using an isolated test profile"]
+fn real_youtube_home() {
+    runtime_check(
+        Page::Site(library::youtube_url("")),
+        "OrbitTestYouTube",
+        r#"location.hostname==='www.youtube.com' && !!document.querySelector('ytd-app')"#,
+    );
+}
+fn finish(c: &mut Controller) {
+    for _ in 0..45 {
+        c.app.tick(0.016);
+    }
+    assert!(!c.app.animating())
+}
+#[test]
+fn keyboard_focus_and_search() {
+    let _e = Engine::init();
+    let mut c = Controller::new();
+    assert_eq!(c.app.current(), Card::YouTube);
+    assert_eq!(c.key(13, false), Action::Do(Card::YouTube));
+    assert_eq!(c.key(89, false), Action::Do(Card::YouTube));
+    c.key(38, false);
+    assert_eq!(c.app.focus, Target::Tool(0));
+    c.key(39, false);
+    c.key(13, false);
+    assert_eq!(c.app.page, 1);
+    c.key(9, false);
+    assert_eq!(c.app.page, 2);
+    c.key(27, false);
+    assert_eq!(c.app.page, 0);
+    c.key(40, false);
+    assert_eq!(c.app.focus, Target::Quick(0));
+    c.key(39, false);
+    assert_eq!(c.key(13, false), Action::Subscriptions);
+    c.key(39, false);
+    assert_eq!(c.key(13, false), Action::History);
+    c.key(39, false);
+    c.key(13, false);
+    assert_eq!(c.app.panel, Panel::SearchBox);
+    for ch in "Привет мир".chars() {
+        c.text(ch as usize);
+    }
+    c.key(8, false);
+    assert_eq!(c.app.query, "Привет ми");
+    assert_eq!(c.key(13, false), Action::Submit);
+    c.key(27, false);
+    assert_eq!(c.app.current(), Card::YouTube);
+    assert_eq!(c.key(122, false), Action::Fullscreen);
+    c.key(27, false);
+    c.key(40, false);
+    assert_eq!(c.key(13, false), Action::Quit);
+}
+#[test]
+fn uninstall_is_explicit_and_data_is_opt_in() {
     let _engine = Engine::init();
-    let mut t = Controller::new();
-    t.app.library(
-        (0..15)
+    let mut c = Controller::new();
+    let canvas = Canvas::new();
+    let shot = |c: &mut Controller, name: &str| {
+        finish(c);
+        c.app.render(&canvas);
+        if let Some(dir) = std::env::var_os("ORBIT_SNAPSHOTS") {
+            canvas.save(
+                std::path::PathBuf::from(dir)
+                    .join(format!("{name}.png"))
+                    .to_str()
+                    .unwrap(),
+            );
+        }
+    };
+    c.app.installed = true;
+    c.app.open(Panel::Settings);
+    assert_eq!(c.app.activate(Target::Choice(5)), Action::None);
+    assert_eq!(c.app.panel, Panel::Uninstall);
+    assert_eq!(c.app.focus, Target::Choice(0));
+    assert!(!c.app.erase);
+    assert_eq!(
+        c.app.activate(Target::Choice(2)),
+        Action::Uninstall { erase: false }
+    );
+    assert_eq!(c.app.activate(Target::Choice(1)), Action::None);
+    assert!(c.app.erase);
+    shot(&mut c, "uninstall");
+    assert_eq!(
+        c.app.activate(Target::Choice(2)),
+        Action::Uninstall { erase: true }
+    );
+    c.key(27, false);
+    assert_eq!(c.app.panel, Panel::Home);
+    c.app.open(Panel::Uninstall);
+    assert!(!c.app.erase);
+    c.key(13, false);
+    assert_eq!(c.app.panel, Panel::Settings);
+    shot(&mut c, "installed-settings");
+    c.app.installed = false;
+    c.app.activate(Target::Choice(5));
+    assert_eq!(c.app.focus, Target::Choice(0));
+    c.key(40, false);
+    shot(&mut c, "portable-reset");
+    assert_eq!(c.key(13, false), Action::Uninstall { erase: true });
+}
+#[test]
+fn controller_no_duplicate_and_buttons() {
+    let _e = Engine::init();
+    let mut c = Controller::new();
+    c.tick(true, Some(8));
+    c.tick(true, Some(8));
+    assert_eq!(c.app.current(), Card::Steam);
+    assert_eq!(c.tick(true, Some(0x1000)).1, Action::Do(Card::Steam));
+    assert_eq!(c.tick(true, Some(0x1000)).1, Action::None);
+    assert_eq!(c.tick(true, Some(0x8000)).1, Action::Do(Card::YouTube));
+    c.tick(true, Some(0x200));
+    assert_eq!(c.app.page, 1);
+    c.tick(true, Some(0x100));
+    assert_eq!(c.app.page, 0);
+    c.tick(true, None);
+    assert!(!c.app.pad);
+}
+#[test]
+fn list_wrap_and_motion() {
+    let _e = Engine::init();
+    let mut c = Controller::new();
+    c.app.library(
+        (0..29)
             .map(|i| library::Game {
-                title: format!("Тестовый образец {i}"),
+                title: format!("Пример {i}"),
                 kind: library::GameKind::Steam(i),
                 art: None,
             })
             .collect(),
     );
-    t.app.goto(1);
-    t.key(37, false);
-    assert_eq!(t.app.index, 18);
-    t.key(39, false);
-    assert_eq!(t.app.index, 0);
-    for _ in 0..7 {
-        t.key(39, false);
+    c.app.goto(1);
+    c.key(37, false);
+    assert_eq!(c.app.current(), Card::Scan);
+    assert!(c.app.animating());
+    finish(&mut c);
+    c.key(39, false);
+    assert_eq!(c.app.current(), Card::Game(0));
+    for _ in 0..23 {
+        c.key(39, false);
+        c.app.tick(0.06);
     }
-    assert_eq!(t.app.hit(400., 700.), Some(Target::Tile(7)));
-    assert_eq!(t.key(13, false), Action::Do(Card::Game(7)));
-    t.app.activate(Target::Tool(1));
-    assert_eq!(t.key(13, false), Action::Auto);
-    t.key(40, false);
-    assert_eq!(t.key(13, false), Action::Fullscreen);
-    t.key(27, false);
-    assert_eq!(t.app.index, 7);
-}
-#[test]
-fn frames() {
-    let _engine = Engine::init();
-    let mut m = Menu::new();
-    let c = Canvas::new();
-    let render = |m: &mut Menu, name: &str| {
-        m.render(&c);
-        if let Some(dir) = std::env::var_os("ORBIT_SNAPSHOTS") {
-            let p = std::path::PathBuf::from(dir).join(format!("{name}.png"));
-            c.save(p.to_str().unwrap());
-        }
-    };
-    render(&mut m, "home");
-    m.choose(1);
-    render(&mut m, "youtube");
-    m.open(Panel::SearchBox);
-    m.query = "Космос в 4K".into();
-    render(&mut m, "search");
-    m.close();
-    m.open(Panel::Settings);
-    m.autorun = true;
-    render(&mut m, "settings");
-    m.close();
-    m.goto(1);
-    m.pad = true;
-    render(&mut m, "games");
-    m.goto(2);
-    render(&mut m, "media");
-    m.goto(0);
-    m.activate(Target::Primary);
-    render(&mut m, "hel-start");
-    m.flight.action();
-    for _ in 0..67 {
-        m.flight.tick(0.02, 0., 0.)
-    }
-    render(&mut m, "flight");
-    m.flight.pause();
-    render(&mut m, "pause");
+    c.key(37, false);
+    finish(&mut c);
+    assert_eq!(c.key(13, false), Action::Do(Card::Game(22)));
+    assert_eq!(c.app.hit(340., 260.), Some(Target::Tile(22)));
+    c.app.activate(Target::Tool(5));
+    assert_eq!(c.key(13, false), Action::Auto);
+    c.key(40, false);
+    assert_eq!(c.key(13, false), Action::Fullscreen);
+    c.key(40, false);
+    assert_eq!(c.key(13, false), Action::Motion);
+    c.app.motion = false;
+    c.app.settle();
+    c.key(27, false);
+    c.key(39, false);
+    assert!(!c.app.animating());
+    assert_eq!(c.app.hit(340., 260.), Some(Target::Tile(23)));
 }
 #[test]
 fn win32_hidden_window() {
-    let _engine = Engine::init();
-    let c = Canvas::new();
+    let _e = Engine::init();
+    let canvas = Canvas::new();
     let mut m = Menu::new();
-    m.render(&c);
+    m.render(&canvas);
     unsafe {
-        let hwnd = create(&w("OrbitTVTestOnly"), &c);
+        let hwnd = create(&w("OrbitTVTestOnlyV2"), &canvas);
         assert_ne!(hwnd, 0);
-        let (width, height) = size(hwnd);
-        assert!(width > 0 && height > 0);
+        let (a, b) = size(hwnd);
+        assert!(a > 0 && b > 0);
         set_full(hwnd, false);
         let small = size(hwnd);
-        assert!(small.0 < width && small.1 < height);
+        assert!(small.0 < a && small.1 < b);
         set_full(hwnd, true);
-        assert_eq!(size(hwnd), (width, height));
+        assert_eq!(size(hwnd), (a, b));
         assert_ne!(DestroyWindow(hwnd), 0);
         SCREEN.set(null());
     }
+}
+#[test]
+fn frames() {
+    let _e = Engine::init();
+    let mut c = Controller::new();
+    let canvas = Canvas::new();
+    let shot = |c: &mut Controller, n: &str| {
+        finish(c);
+        c.app.render(&canvas);
+        if let Some(dir) = std::env::var_os("ORBIT_SNAPSHOTS") {
+            let path = std::path::PathBuf::from(dir).join(format!("{n}.png"));
+            canvas.save(path.to_str().unwrap());
+        }
+    };
+    shot(&mut c, "home");
+    c.key(39, false);
+    shot(&mut c, "steam");
+    c.key(38, false);
+    c.key(37, false);
+    c.key(37, false);
+    shot(&mut c, "top");
+    c.key(13, false);
+    shot(&mut c, "settings");
+    c.key(27, false);
+    c.key(37, false);
+    c.key(40, false);
+    c.key(39, false);
+    shot(&mut c, "actions");
+    c.key(27, false);
+    c.key(70, false);
+    c.app.query = "Большой Барьерный риф".to_owned();
+    shot(&mut c, "search");
+    c.key(27, false);
+    c.key(9, false);
+    shot(&mut c, "games");
+    c.key(9, false);
+    c.app.pad = true;
+    shot(&mut c, "media");
+    c.app.open(Panel::Help);
+    shot(&mut c, "help");
+}
+
+#[test]
+fn mouse_selects_before_launch_and_returns_to_previous() {
+    let _e = Engine::init();
+    let mut c = Controller::new();
+    let t = c.app.hit(645., 256.).unwrap();
+    assert_eq!(t, Target::Tile(2));
+    assert_eq!(c.app.activate(t), Action::None);
+    assert!(c.app.animating());
+    c.app.tick(0.12);
+    assert!(c.app.animating());
+    finish(&mut c);
+    let t = c.app.hit(388., 265.).unwrap();
+    assert_eq!(c.app.activate(t), Action::Do(Card::Steam));
+    c.key(37, false);
+    c.app.tick(0.09);
+    c.key(39, false);
+    finish(&mut c);
+    assert_eq!(c.app.current(), Card::Steam);
+    c.key(38, false);
+    c.key(27, false);
+    finish(&mut c);
+    assert_eq!(c.app.focus, Target::Tile(2));
+    assert!(!c.app.tick(0.1));
 }
