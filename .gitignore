@@ -1,0 +1,9 @@
+/target/
+/Orbit-Setup-x64.exe
+/Orbit-*-source.zip
+*.pdb
+*.res
+/.vs/
+/.idea/
+/Thumbs.db
+/Desktop.ini

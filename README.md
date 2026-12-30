@@ -1,6 +1,20 @@
 # Orbit 0.5.0 · Windows x64
 
+**[Скачать установщик](https://github.com/0xnixkidd/Orbit/releases/latest/download/Orbit-Setup-x64.exe)** · [Запустить без установки](https://github.com/0xnixkidd/Orbit/releases/latest/download/Orbit.exe) · [Все выпуски и исходники](https://github.com/0xnixkidd/Orbit/releases)
+
 Orbit — полноэкранная оболочка на Rust для игр, сайтов, YouTube, фильмов и музыки. Меню, диалоги и выбор файлов отрисовываются средствами Win32 и GDI+. Фон однотонный, графитовый. Плитки и лента двигаются при выборе. Отключить анимации можно в настройках. Встроенная игра удалена.
+
+## Версии
+
+| Выпуск | Основные возможности |
+| --- | --- |
+| [0.5.0](https://github.com/0xnixkidd/Orbit/releases/tag/v0.5.0) | Bluetooth, браузер с геймпадом, загрузки и запуск игр |
+| [0.4.0](https://github.com/0xnixkidd/Orbit/releases/tag/v0.4.0) | Подключение к новым сетям Wi-Fi, экранная клавиатура, Центр обновления Windows |
+| [0.3.0](https://github.com/0xnixkidd/Orbit/releases/tag/v0.3.0) | Звук, экран, сеть и питание |
+| [0.2.0](https://github.com/0xnixkidd/Orbit/releases/tag/v0.2.0) | Менеджер файлов, поиск игр во вложенных папках, YouTube и плеер внутри Orbit |
+| [0.1.0](https://github.com/0xnixkidd/Orbit/releases/tag/v0.1.0) | Первая версия игрового меню с поддержкой XInput |
+
+В каждом выпуске доступны установщик, портативный EXE, исходный архив и файл контрольных сумм SHA256SUMS.txt. Теги от `v0.1.0` до `v0.5.0` соответствуют исходникам этих выпусков.
 
 ## Установка и обновление
 
