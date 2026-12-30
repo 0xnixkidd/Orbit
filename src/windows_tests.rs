@@ -159,7 +159,7 @@ fn uninstall_is_explicit_and_data_is_opt_in() {
     };
     c.app.installed = true;
     c.app.open(Panel::Settings);
-    assert_eq!(c.app.activate(Target::Choice(5)), Action::None);
+    assert_eq!(c.app.activate(Target::Choice(6)), Action::None);
     assert_eq!(c.app.panel, Panel::Uninstall);
     assert_eq!(c.app.focus, Target::Choice(0));
     assert!(!c.app.erase);
@@ -182,7 +182,7 @@ fn uninstall_is_explicit_and_data_is_opt_in() {
     assert_eq!(c.app.panel, Panel::Settings);
     shot(&mut c, "installed-settings");
     c.app.installed = false;
-    c.app.activate(Target::Choice(5));
+    c.app.activate(Target::Choice(6));
     assert_eq!(c.app.focus, Target::Choice(0));
     c.key(40, false);
     shot(&mut c, "portable-reset");
@@ -245,6 +245,47 @@ fn list_wrap_and_motion() {
     c.key(39, false);
     assert!(!c.app.animating());
     assert_eq!(c.app.hit(340., 260.), Some(Target::Tile(23)));
+}
+#[test]
+#[ignore = "Reads only volume, current display mode and AC plan. Does not change settings."]
+fn real_controls_read_only() {
+    unsafe {
+        assert!(CoInitializeEx(0, 2) >= 0);
+        let _e = Engine::init();
+        let canvas = Canvas::new();
+        let hwnd = create(&w("OrbitSettingsReadTest"), &canvas);
+        assert_ne!(hwnd, 0);
+        let mut ctl = Controller::new();
+        ctl.app.open(Panel::Settings);
+        for _ in 0..3 {
+            ctl.key(40, false);
+        }
+        let action = ctl.key(13, false);
+        assert_eq!(action, Action::System);
+        assert!(!ctl.execute(hwnd, action));
+        assert!(ctl.controls.is_some());
+        ctl.key(27, false);
+        assert!(ctl.controls.is_none());
+        assert_eq!(ctl.app.focus, Target::Choice(3));
+        let d = crate::display::read(hwnd);
+        let a = crate::sound::read();
+        let p = crate::power::read();
+        eprintln!(
+            "Display readable = {}, sound endpoint present = {}, AC screen timeout supported = {}",
+            d.is_ok(),
+            a.is_some(),
+            p.screen.is_some()
+        );
+        if let Some(sound) = a {
+            assert!(sound.volume <= 100);
+        }
+        if let Ok(screen) = d {
+            assert!(screen.modes.contains(&screen.current));
+        }
+        DestroyWindow(hwnd);
+        SCREEN.set(null());
+        CoUninitialize();
+    }
 }
 #[test]
 fn win32_hidden_window() {

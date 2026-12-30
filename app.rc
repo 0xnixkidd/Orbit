@@ -5,8 +5,8 @@ LANGUAGE 0x19, 0x01
 2 RCDATA "ThirdPartyNotices.txt"
 
 1 VERSIONINFO
- FILEVERSION 0,2,0,0
- PRODUCTVERSION 0,2,0,0
+ FILEVERSION 0,3,0,0
+ PRODUCTVERSION 0,3,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x00L
  FILEOS 0x40004L
@@ -18,11 +18,11 @@ BEGIN
         BLOCK "041904B0"
         BEGIN
             VALUE "FileDescription", "Orbit — игровая и мультимедийная оболочка\0"
-            VALUE "FileVersion", "0.2.0.0\0"
+            VALUE "FileVersion", "0.3.0.0\0"
             VALUE "InternalName", "Orbit\0"
             VALUE "OriginalFilename", "Orbit.exe\0"
             VALUE "ProductName", "Orbit\0"
-            VALUE "ProductVersion", "0.2.0.0\0"
+            VALUE "ProductVersion", "0.3.0.0\0"
         END
     END
     BLOCK "VarFileInfo"

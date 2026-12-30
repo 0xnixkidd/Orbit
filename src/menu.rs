@@ -66,6 +66,7 @@ pub enum Action {
     Fullscreen,
     Do(Card),
     Auto,
+    System,
     Forget,
     Submit,
     Subscriptions,
@@ -449,7 +450,7 @@ impl Menu {
     }
     fn count(&self) -> usize {
         match self.panel {
-            Panel::Settings => 7,
+            Panel::Settings => 8,
             Panel::Uninstall if self.installed => 3,
             Panel::Uninstall => 2,
             Panel::Remove | Panel::Exit | Panel::SearchBox => 2,
@@ -516,17 +517,18 @@ impl Menu {
                 (Panel::Settings, 0) => return Action::Auto,
                 (Panel::Settings, 1) => return Action::Fullscreen,
                 (Panel::Settings, 2) => return Action::Motion,
-                (Panel::Settings, 3) => {
+                (Panel::Settings, 3) => return Action::System,
+                (Panel::Settings, 4) => {
                     self.close();
                     self.goto(1);
                     return Action::Do(Scan);
                 }
-                (Panel::Settings, 4) => self.open(Panel::Help),
-                (Panel::Settings, 5) => self.open(Panel::Uninstall),
-                (Panel::Settings, 6) => self.open(Panel::Exit),
+                (Panel::Settings, 5) => self.open(Panel::Help),
+                (Panel::Settings, 6) => self.open(Panel::Uninstall),
+                (Panel::Settings, 7) => self.open(Panel::Exit),
                 (Panel::Uninstall, 0) => {
                     self.open(Panel::Settings);
-                    self.focus = Choice(5);
+                    self.focus = Choice(6);
                 }
                 (Panel::Uninstall, 1) if self.installed => {
                     self.erase = !self.erase;
@@ -641,7 +643,7 @@ impl Menu {
         (
             800.,
             match self.panel {
-                Panel::Settings => 685.,
+                Panel::Settings => 758.,
                 Panel::Uninstall => 530.,
                 Panel::SearchBox => 426.,
                 Panel::Help => 540.,

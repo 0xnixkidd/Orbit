@@ -265,6 +265,7 @@ fn scan() -> Receiver<Vec<library::Game>> {
 }
 struct Controller {
     app: Menu,
+    controls: Option<crate::controls::Controls>,
     viewer: Option<Viewer>,
     browser: Option<crate::browser::Browser>,
     imported: Option<std::path::PathBuf>,
@@ -279,6 +280,7 @@ impl Controller {
         let now = Instant::now();
         Self {
             app: Menu::new(),
+            controls: None,
             viewer: None,
             browser: None,
             imported: None,
@@ -297,6 +299,11 @@ impl Controller {
         let m = &mut self.app;
         let mut refresh = false;
         let result = match what {
+            System => {
+                m.focus = Target::Choice(3);
+                self.controls = Some(crate::controls::Controls::open(hwnd));
+                Ok(())
+            }
             Quit => return true,
             Uninstall { erase } => {
                 if m.panel != Panel::Uninstall {
@@ -392,6 +399,12 @@ impl Controller {
         false
     }
     fn key(&mut self, k: usize, shift: bool) -> Action {
+        if let Some(p) = &mut self.controls {
+            if p.key(k, shift) {
+                self.controls = None;
+            }
+            return Action::None;
+        }
         if let Some(viewer) = &mut self.viewer {
             viewer.key(k);
             return Action::None;
@@ -431,7 +444,7 @@ impl Controller {
         Action::None
     }
     fn text(&mut self, unit: usize) {
-        if self.viewer.is_some() || self.browser.is_some() {
+        if self.viewer.is_some() || self.browser.is_some() || self.controls.is_some() {
             return;
         }
         if self.app.panel == Panel::SearchBox && self.app.query.chars().count() < 150 {
@@ -446,7 +459,9 @@ impl Controller {
         let dt = (now - self.last_tick).as_secs_f32().min(0.12);
         self.last_tick = now;
         let mut dirty = false;
-        if let Some(v) = &mut self.viewer {
+        if let Some(panel) = &mut self.controls {
+            dirty |= panel.tick(dt, self.app.motion, active);
+        } else if let Some(v) = &mut self.viewer {
             dirty |= v.tick();
         } else if let Some(b) = &mut self.browser {
             let (redraw, added) = b.tick(dt, self.app.motion && active);
@@ -679,7 +694,12 @@ pub fn run() {
                             width,
                             height,
                         );
-                        if let Some(viewer) = &mut ctl.viewer {
+                        if let Some(panel) = &mut ctl.controls {
+                            if panel.click(x, y) {
+                                ctl.controls = None;
+                            }
+                            dirty = true;
+                        } else if let Some(viewer) = &mut ctl.viewer {
                             viewer.click(x, y);
                             dirty = true;
                         } else if let Some(b) = &mut ctl.browser {
@@ -691,6 +711,12 @@ pub fn run() {
                             act = ctl.app.activate(t);
                             dirty = true
                         }
+                        dispatch = false;
+                    }
+                    0x20a if ctl.controls.is_some() => {
+                        let up = ((msg.key >> 16) as i16) > 0;
+                        ctl.key(if up { 38 } else { 40 }, false);
+                        dirty = true;
                         dispatch = false;
                     }
                     0x20a if ctl.viewer.is_none() && ctl.app.panel == Panel::Home => {
@@ -730,7 +756,14 @@ pub fn run() {
                     dirty = true;
                 }
             }
-            if msg.hwnd == hwnd && msg.id == 0x113 && active && IsIconic(hwnd) == 0 {
+            let refit = ctl
+                .controls
+                .as_mut()
+                .is_some_and(|p| std::mem::take(&mut p.refit));
+            if refit {
+                set_full(hwnd, ctl.app.fullscreen);
+            }
+            if (refit || msg.hwnd == hwnd && msg.id == 0x113 && active) && IsIconic(hwnd) == 0 {
                 let sz = size(hwnd);
                 if sz != output_size && sz.0 > 64 && sz.1 > 64 {
                     let new_canvas = Canvas::for_size(sz.0, sz.1);
@@ -741,16 +774,17 @@ pub fn run() {
                     dirty = true;
                 }
             }
-            let anim = ctl.viewer.is_none()
-                && ((ctl.app.motion && ctl.browser.as_ref().is_some_and(|b| b.animate()))
-                    || ctl.app.animating()
-                    || ctl.app.motion
-                        && ctl.app.toast.as_ref().is_some_and(|(_, until)| {
-                            let t = until
-                                .saturating_duration_since(Instant::now())
-                                .as_secs_f32();
-                            !(0.21..=3.03).contains(&t)
-                        }));
+            let anim = (ctl.app.motion && ctl.controls.as_ref().is_some_and(|p| p.animate()))
+                || ctl.viewer.is_none()
+                    && ((ctl.app.motion && ctl.browser.as_ref().is_some_and(|b| b.animate()))
+                        || ctl.app.animating()
+                        || ctl.app.motion
+                            && ctl.app.toast.as_ref().is_some_and(|(_, until)| {
+                                let t = until
+                                    .saturating_duration_since(Instant::now())
+                                    .as_secs_f32();
+                                !(0.21..=3.03).contains(&t)
+                            }));
             if anim && active && msg.hwnd == hwnd && msg.id == 0x113 {
                 dirty = true;
             }
@@ -767,7 +801,9 @@ pub fn run() {
             }
             if dirty {
                 FAST.set(false);
-                if let Some(v) = &ctl.viewer {
+                if let Some(panel) = &ctl.controls {
+                    panel.render(&c, ctl.app.pad);
+                } else if let Some(v) = &ctl.viewer {
                     v.render(&c, ctl.app.pad);
                     v.layout(output_size.0, output_size.1, active);
                 } else if let Some(b) = &ctl.browser {
