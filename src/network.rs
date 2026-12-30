@@ -1,5 +1,5 @@
-//! Windows reports Internet availability independently of WLAN. Only saved
-//! profile names are enumerated. No Wi-Fi scans, profile XML or key material.
+//! Windows reports Internet availability independently of WLAN. Reading
+//! status never scans or retrieves keys. Discovery is explicitly requested.
 use ::windows::{
     core::{GUID, HSTRING, PCWSTR},
     Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus},
@@ -109,10 +109,10 @@ impl Runtime {
         }
     }
 
-    fn may_query_connection(&self) -> bool {
-        // From build 25976 a current-connection query can trigger a location
-        // consent dialog. Check only, never request access. Treat an unknown
-        // build as a new one. Older Windows 10 can lack AppCapability entirely.
+    fn may_access_wifi(&self, explicit_scan: bool) -> bool {
+        // From build 25976 a WLAN query can trigger a location prompt.
+        // Only allow that during an explicit scan. Older Windows 10 builds
+        // can lack AppCapability entirely. Treat an unknown build as new.
         let build = AnalyticsInfo::VersionInfo()
             .and_then(|info| info.DeviceFamilyVersion())
             .ok()
@@ -123,8 +123,26 @@ impl Runtime {
         }
         AppCapability::Create(&HSTRING::from("wiFiControl"))
             .and_then(|capability| capability.CheckAccess())
-            .is_ok_and(|status| status == AppCapabilityAccessStatus::Allowed)
+            .is_ok_and(|status| access_allowed(status, explicit_scan))
     }
+}
+
+fn access_allowed(status: AppCapabilityAccessStatus, explicit_scan: bool) -> bool {
+    status == AppCapabilityAccessStatus::Allowed
+        || (explicit_scan && status == AppCapabilityAccessStatus::UserPromptRequired)
+}
+
+fn connection_name(connection: &WLAN_CONNECTION_ATTRIBUTES) -> Result<String, String> {
+    if connection.isState != wlan_interface_state_connected {
+        return Err(CHANGED.into());
+    }
+    if connection.wlanConnectionMode == wlan_connection_mode_temporary_profile {
+        return ssid_bytes(&connection.wlanAssociationAttributes.dot11Ssid)
+            .map(ssid_title)
+            .ok_or_else(|| BAD_DATA.into());
+    }
+    profile_name(&connection.strProfileName)
+        .ok_or_else(|| "Не удалось определить имя активного профиля Wi-Fi.".into())
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
@@ -210,7 +228,11 @@ impl Session {
             .collect())
     }
 
-    fn active(&self, id: &GUID, allowed: bool) -> Result<String, String> {
+    fn current(
+        &self,
+        id: &GUID,
+        allowed: bool,
+    ) -> Result<Option<WLAN_CONNECTION_ATTRIBUTES>, String> {
         if !allowed {
             return Err(PRIVATE.into());
         }
@@ -230,6 +252,9 @@ impl Session {
         if code == ERROR_ACCESS_DENIED.0 {
             return Err(PRIVATE.into());
         }
+        if code == ERROR_INVALID_STATE.0 {
+            return Ok(None);
+        }
         check(code)?;
         if data.is_null() {
             return Err(BAD_DATA.into());
@@ -239,11 +264,12 @@ impl Session {
             return Err(BAD_DATA.into());
         }
         let connection = unsafe { &*data.cast::<WLAN_CONNECTION_ATTRIBUTES>() };
-        if connection.isState != wlan_interface_state_connected {
-            return Err(CHANGED.into());
-        }
-        profile_name(&connection.strProfileName)
-            .ok_or_else(|| "Не удалось определить имя активного профиля Wi-Fi.".into())
+        Ok((connection.isState == wlan_interface_state_connected).then_some(*connection))
+    }
+
+    fn active(&self, id: &GUID, allowed: bool) -> Result<String, String> {
+        let connection = self.current(id, allowed)?.ok_or(CHANGED)?;
+        connection_name(&connection)
     }
 
     fn refresh(&self, state: &mut Network, runtime: Option<&Runtime>) -> Result<(), String> {
@@ -271,7 +297,7 @@ impl Session {
             ready = true;
             if adapter.state == wlan_interface_state_connected {
                 let allowed = *permission
-                    .get_or_insert_with(|| runtime.is_some_and(Runtime::may_query_connection));
+                    .get_or_insert_with(|| runtime.is_some_and(|r| r.may_access_wifi(false)));
                 match self.active(&adapter.id, allowed) {
                     Ok(name) if state.connected.is_none() => state.connected = Some(name),
                     Ok(_) => {
@@ -290,7 +316,7 @@ impl Session {
                 "Адаптер Wi-Fi выключен или не готов."
             } else if busy {
                 BUSY
-            } else if state.profiles.is_empty() {
+            } else if state.profiles.is_empty() && state.connected.is_none() {
                 "Нет сохранённых профилей Wi-Fi."
             } else if state.connected.is_none() {
                 "Wi-Fi не подключён."
@@ -351,9 +377,14 @@ fn unique_adapter(ids: &[GUID], missing: &str) -> Result<GUID, String> {
     }
 }
 
+// The user may leave and reopen Settings while an earlier network worker
+// is still verifying a connection. Never race a second change against it.
+static CHANGING: Mutex<()> = Mutex::new(());
+
 /// Call only after confirmation. Success means Windows accepted an asynchronous
 /// request. A subsequent read supplies the actual connection status.
 pub fn connect(name: &str) -> Result<(), String> {
+    let _guard = CHANGING.try_lock().map_err(|_| BUSY)?;
     if !valid_name(name) {
         return Err(MISSING.into());
     }
@@ -386,12 +417,13 @@ pub fn connect(name: &str) -> Result<(), String> {
 /// WlanDisconnect takes an adapter, not a profile. Resolve the exact name
 /// again and recheck immediately before submitting the confirmed action.
 pub fn disconnect(name: &str) -> Result<(), String> {
+    let _guard = CHANGING.try_lock().map_err(|_| BUSY)?;
     if !valid_name(name) {
         return Err(CHANGED.into());
     }
     let runtime = Runtime::init()?;
     let api = Session::open()?;
-    let allowed = runtime.may_query_connection();
+    let allowed = runtime.may_access_wifi(false);
     let mut matches = Vec::new();
     for adapter in api.adapters()? {
         if adapter.state == wlan_interface_state_connected
@@ -406,6 +438,12 @@ pub fn disconnect(name: &str) -> Result<(), String> {
     }
     check(unsafe { WlanDisconnect(api.0, &id, None) })
 }
+
+include!("network_join.rs");
+
+#[cfg(test)]
+#[path = "network_tests.rs"]
+mod join_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,6 +1,6 @@
 [package]
 name = "orbit-tv"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 publish = false
 default-run = "Orbit"
@@ -14,7 +14,8 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell_PropertiesSystem", "Win32_Graphics_Gdi",
   "Win32_NetworkManagement_WiFi", "Win32_NetworkManagement_Ndis",
   "Win32_Networking_NetworkListManager", "Win32_System_WinRT",
-  "Security_Authorization_AppCapabilityAccess", "System_Profile"
+  "Win32_System_Registry", "Win32_System_Threading", "Win32_System_LibraryLoader",
+  "Security_Authorization_AppCapabilityAccess", "System_Profile", "Win32_System_UpdateAgent", "Win32_System_Ole"
 ] }
 
 [[bin]]

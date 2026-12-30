@@ -12,7 +12,6 @@ impl Menu {
         c.fill(x, top, w, h, 0xff303135);
         c.outline(x, top, w, h, 1., 1., 0x55ffffff);
         let title = match self.panel {
-            Panel::SearchBox => "Поиск на YouTube",
             Panel::Settings => "Настройки",
             Panel::Exit => "Закрыть Orbit?",
             Panel::Uninstall if self.installed => "Удалить Orbit?",
@@ -24,34 +23,6 @@ impl Menu {
         c.icon('\u{e711}', 1151., top + 53., 23., TEXT);
         c.line(450., top + 98., 1150., top + 98., 1., 0x30ffffff);
         match self.panel {
-            Panel::SearchBox => {
-                c.fill(450., top + 125., 700., 71., 0xff202124);
-                let typed = if self.query.is_empty() {
-                    "Название ролика или канала".to_string()
-                } else {
-                    self.query
-                        .chars()
-                        .rev()
-                        .take(34)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect::<String>()
-                        + "│"
-                };
-                c.text(
-                    &typed,
-                    469.,
-                    top + 125.,
-                    663.,
-                    69.,
-                    26.,
-                    false,
-                    if self.query.is_empty() { DIM } else { WHITE },
-                    0,
-                );
-                c.line(450., top + 196., 1150., top + 196., 2., SKY);
-            }
             Panel::Help => {
                 for (i, (a, b)) in [
                     ("←   →", "Сменить плитку"),
@@ -144,6 +115,7 @@ impl Menu {
                     "Полный экран",
                     "Анимации меню",
                     "Системные настройки",
+                    "Центр обновления Windows",
                     "Обновить список игр",
                     "Управление",
                     if self.installed {
@@ -157,7 +129,6 @@ impl Menu {
                     ["Отмена", "Также удалить данные Orbit", "Удалить Orbit"][i]
                 }
                 Panel::Uninstall => ["Отмена", "Сбросить данные и выйти"][i],
-                Panel::SearchBox => ["Искать на YouTube", "Отмена"][i],
                 Panel::Remove => ["Оставить", "Убрать из библиотеки"][i],
                 Panel::Exit => ["Продолжить", "Закрыть Orbit"][i],
                 _ => "Назад",

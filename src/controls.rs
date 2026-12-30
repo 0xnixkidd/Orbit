@@ -3,7 +3,8 @@
 use crate::{
     display::{self, Display, Mode, Preview},
     gfx::Canvas,
-    network::{self, Network},
+    keyboard::Secret,
+    network::{self, Nearby, Network, Security},
     power::{self, Power},
     sound::{self, Sound},
 };
@@ -31,6 +32,7 @@ enum Command {
     Mute,
     Resolution,
     Rate,
+    Nearby,
     Connect,
     Disconnect(String),
     Power(usize),
@@ -42,6 +44,7 @@ enum Change {
     Screen(Mode),
     Power(usize, u32),
     Wifi(String, bool),
+    Nearby(Nearby),
 }
 struct Choice {
     title: String,
@@ -53,6 +56,11 @@ struct Picker {
     index: usize,
 }
 impl Picker {
+    fn nearby(&self) -> bool {
+        self.choices
+            .first()
+            .is_some_and(|c| matches!(c.change, Change::Nearby(_)))
+    }
     fn first(&self) -> usize {
         self.index
             .saturating_sub(VISIBLE / 2)
@@ -60,6 +68,7 @@ impl Picker {
     }
 }
 enum Modal {
+    Scanning(Receiver<Result<Vec<Nearby>, String>>),
     Pick(Picker),
     Ask {
         change: Change,
@@ -140,6 +149,42 @@ fn wrap(index: usize, n: usize, delta: i32) -> usize {
     (index as i32 + delta).rem_euclid(n.max(1) as i32) as usize
 }
 type NetTask = Receiver<(Network, Option<String>)>;
+enum NetAction {
+    Read,
+    Profile(String, bool),
+    Join(Nearby, Secret, bool),
+}
+impl NetAction {
+    fn run(self) -> Option<String> {
+        match self {
+            Self::Read => None,
+            Self::Profile(name, connect) => {
+                let status = if connect {
+                    network::connect(&name)
+                } else {
+                    network::disconnect(&name)
+                };
+                Some(match status {
+                    Err(e) => e,
+                    Ok(()) => {
+                        std::thread::sleep(Duration::from_millis(900));
+                        if connect {
+                            "Запрос на подключение отправлен."
+                        } else {
+                            "Запрос на отключение отправлен."
+                        }
+                        .to_owned()
+                    }
+                })
+            }
+            Self::Join(n, password, remember) => {
+                let result = network::join(&n, password.as_str(), remember);
+                drop(password);
+                Some(result.unwrap_or_else(|e| e))
+            }
+        }
+    }
+}
 pub struct Controls {
     hwnd: isize,
     tab: Tab,
@@ -150,6 +195,9 @@ pub struct Controls {
     power: Power,
     net: Network,
     task: Option<NetTask>,
+    changing_network: bool,
+    wifi_picker: Option<Picker>,
+    pending_wifi: Option<Nearby>,
     follow_up: Option<Instant>,
     modal: Option<Modal>,
     preview: Option<Preview>,
@@ -170,6 +218,9 @@ impl Controls {
             power: Power::default(),
             net: Network::default(),
             task: None,
+            changing_network: false,
+            wifi_picker: None,
+            pending_wifi: None,
             follow_up: None,
             modal: None,
             preview: None,
@@ -194,7 +245,7 @@ impl Controls {
             Tab::Power => self.power = power::read(),
             Tab::Network => {
                 if self.task.is_none() {
-                    self.net_query(None)
+                    self.net_query(NetAction::Read)
                 }
             }
             Tab::Display => match display::read(self.hwnd) {
@@ -207,35 +258,114 @@ impl Controls {
         }
         self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
-    fn net_query(&mut self, request: Option<(String, bool)>) {
-        if self.task.is_some() {
+    fn net_query(&mut self, request: NetAction) {
+        if self.changing_network {
+            self.note("Дождись завершения подключения.");
             return;
         }
+        // An in-progress status read may be superseded by an explicit action.
+        // A connection attempt must never be superseded by a second one.
+        self.changing_network = !matches!(request, NetAction::Read);
         self.follow_up = None;
         let (send, recv) = mpsc::channel();
         self.task = Some(recv);
-        std::thread::spawn(move || {
-            let message = request.map(|(name, connect)| {
-                let status = if connect {
-                    network::connect(&name)
-                } else {
-                    network::disconnect(&name)
-                };
-                match status {
-                    Err(e) => e,
-                    Ok(()) => {
-                        std::thread::sleep(Duration::from_millis(900));
-                        if connect {
-                            "Запрос на подключение отправлен."
-                        } else {
-                            "Запрос на отключение отправлен."
-                        }
-                        .to_owned()
-                    }
-                }
+        if std::thread::Builder::new()
+            .name("orbit-wifi".into())
+            .spawn(move || {
+                let message = request.run();
+                let _ = send.send((network::read(), message));
+            })
+            .is_err()
+        {
+            self.task = None;
+            self.changing_network = false;
+            self.note("Не удалось выполнить команду Wi-Fi.");
+        }
+    }
+    fn scan_wifi(&mut self) {
+        if self.changing_network {
+            self.note("Дождись завершения подключения.");
+            return;
+        }
+        self.note = None;
+        let (tx, rx) = mpsc::channel();
+        self.modal = Some(Modal::Scanning(rx));
+        // Scanning only happens here, never on visiting the Network page.
+        if std::thread::Builder::new()
+            .name("orbit-nearby".into())
+            .spawn(move || {
+                let _ = tx.send(network::nearby());
+            })
+            .is_err()
+        {
+            self.modal = None;
+            self.note("Не удалось начать поиск Wi-Fi.");
+        }
+    }
+    fn poll_scan(&mut self) -> bool {
+        let Some(Modal::Scanning(rx)) = &self.modal else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("Поиск Wi-Fi прерван. Повтори поиск.".into())
+            }
+        };
+        self.modal = None;
+        match result {
+            Err(e) => self.note(e),
+            Ok(list) if list.is_empty() => {
+                self.note("Сетей поблизости нет. Проверь, включён ли Wi-Fi, и повтори поиск.")
+            }
+            Ok(list) => {
+                let choices = list
+                    .into_iter()
+                    .map(|n| Choice {
+                        title: n.name.clone(),
+                        change: Change::Nearby(n),
+                    })
+                    .collect();
+                self.pick("Доступные сети Wi-Fi", choices, None);
+            }
+        }
+        true
+    }
+    fn connected_to(&self, n: &Nearby) -> bool {
+        self.net.connected.as_deref() == Some(n.saved.as_deref().unwrap_or(&n.name))
+    }
+    fn choose_nearby(&mut self, picker: Picker, n: Nearby) {
+        if self.connected_to(&n) || (n.saved.is_none() && n.protection == Security::Unsupported) {
+            self.modal = Some(Modal::Pick(picker));
+            return;
+        }
+        self.wifi_picker = Some(picker);
+        if let Some(ref saved) = n.saved {
+            self.selected(Change::Wifi(saved.clone(), true));
+        } else if n.protection == Security::Open {
+            self.modal = Some(Modal::Ask {
+                change: Change::Nearby(n),
+                yes: false,
             });
-            let _ = send.send((network::read(), message));
-        });
+        } else {
+            self.pending_wifi = Some(n);
+        }
+    }
+    pub fn take_wifi(&mut self) -> Option<Nearby> {
+        self.pending_wifi.take()
+    }
+    pub fn wifi_cancel(&mut self) {
+        self.pending_wifi = None;
+        if let Some(p) = self.wifi_picker.take() {
+            self.modal = Some(Modal::Pick(p));
+        }
+    }
+    pub fn wifi_input(&mut self, n: Nearby, password: Secret, remember: bool) {
+        self.pending_wifi = None;
+        self.wifi_picker = None;
+        self.note = None;
+        self.net_query(NetAction::Join(n, password, remember));
     }
     fn select(&mut self, tab: Tab) {
         if self.tab != tab {
@@ -281,6 +411,7 @@ impl Controls {
                 }
             }
             Tab::Network => {
+                rows.push(Row::new("Доступные сети Wi-Fi", "Найти", Command::Nearby));
                 if !self.net.profiles.is_empty() {
                     rows.push(Row::new(
                         "Сохранённые сети Wi-Fi",
@@ -379,8 +510,9 @@ impl Controls {
                     self.power_value(i).map(|v| Change::Power(i, v)),
                 );
             }
-            Command::Connect | Command::Disconnect(_) if self.task.is_some() => {
-                self.note("Дождись обновления списка сетей.")
+            Command::Nearby => self.scan_wifi(),
+            Command::Connect | Command::Disconnect(_) if self.changing_network => {
+                self.note("Дождись завершения подключения.")
             }
             Command::Connect => {
                 let choices = self
@@ -455,7 +587,14 @@ impl Controls {
                     Err(e) => e,
                 });
             }
-            Change::Wifi(name, connect) => self.net_query(Some((name, connect))),
+            Change::Wifi(name, connect) => {
+                self.wifi_picker = None;
+                self.net_query(NetAction::Profile(name, connect))
+            }
+            Change::Nearby(n) if n.protection == Security::Open && n.saved.is_none() => {
+                self.wifi_input(n, Secret::default(), false);
+            }
+            Change::Nearby(_) => self.wifi_cancel(),
             Change::Screen(_) => {}
         }
     }
@@ -480,15 +619,30 @@ impl Controls {
         if matches!(k, 27 | 8) {
             if matches!(m, Modal::Trial { .. }) {
                 self.finish_trial(false);
+            } else {
+                self.wifi_cancel();
             }
             return;
         }
         let accept = matches!(k, 13 | 32);
+        if let Modal::Pick(p) = m {
+            if matches!(k, 116 | 122) && p.nearby() {
+                return self.scan_wifi();
+            }
+            if accept {
+                let change = p.choices[p.index].change.clone();
+                return match change {
+                    Change::Nearby(n) => self.choose_nearby(p, n),
+                    other => self.selected(other),
+                };
+            }
+            m = Modal::Pick(p);
+        }
         match &mut m {
+            Modal::Scanning(_) => {}
             Modal::Pick(p) => {
                 let n = p.choices.len();
                 match k {
-                    13 | 32 => return self.selected(p.choices[p.index].change.clone()),
                     38 | 40 => p.index = wrap(p.index, n, if k == 38 { -1 } else { 1 }),
                     33 => p.index = p.index.saturating_sub(VISIBLE),
                     34 => p.index = (p.index + VISIBLE).min(n - 1),
@@ -500,6 +654,8 @@ impl Controls {
             Modal::Ask { change, yes } if accept => {
                 if *yes {
                     self.accept(change.clone());
+                } else {
+                    self.wifi_cancel();
                 }
                 return;
             }
@@ -553,7 +709,7 @@ impl Controls {
         false
     }
     pub fn tick(&mut self, dt: f32, motion: bool, active: bool) -> bool {
-        let mut dirty = false;
+        let mut dirty = self.poll_scan();
         let now = Instant::now();
         if self.enter < 1. {
             self.enter = if motion {
@@ -582,6 +738,7 @@ impl Controls {
             match rx.try_recv() {
                 Ok((n, note)) => {
                     self.task = None;
+                    self.changing_network = false;
                     self.net = n;
                     if self.tab == Tab::Network {
                         if let Some(message) = note {
@@ -594,6 +751,7 @@ impl Controls {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.task = None;
+                    self.changing_network = false;
                     if self.tab == Tab::Network {
                         self.note("Не удалось обновить сеть.");
                         dirty = true;
@@ -602,12 +760,12 @@ impl Controls {
                 _ => {}
             }
         }
-        if active && self.modal.is_none() {
+        if active && self.modal.is_none() && self.wifi_picker.is_none() {
             if self.tab == Tab::Network
                 && self.follow_up.is_some_and(|t| t <= now)
                 && self.task.is_none()
             {
-                self.net_query(None);
+                self.net_query(NetAction::Read);
                 dirty = true;
             }
             if self.tab == Tab::Sound && self.refreshed.elapsed() >= Duration::from_millis(1200) {

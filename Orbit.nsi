@@ -8,7 +8,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 !include "x64.nsh"
 
-!define PRODUCT_VERSION "0.3.0"
+!define PRODUCT_VERSION "0.4.0"
 !define INSTALL_PATH "$LOCALAPPDATA\Programs\OrbitTV"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrbitTV"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -47,14 +47,14 @@ ShowUninstDetails nevershow
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "Russian"
 
-VIProductVersion "0.3.0.0"
-VIFileVersion "0.3.0.0"
+VIProductVersion "0.4.0.0"
+VIFileVersion "0.4.0.0"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "ProductName" "Orbit"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "CompanyName" "Orbit"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "LegalCopyright" "© Orbit"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileDescription" "Установка Orbit для Windows x64"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileVersion" "0.3.0.0"
+VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileVersion" "0.4.0.0"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "OriginalFilename" "Orbit-Setup-x64.exe"
 
 ; Recheck after the wizard pages in case Orbit was opened in the meantime.

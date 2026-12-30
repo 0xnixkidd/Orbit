@@ -19,6 +19,31 @@ const NETWORK: &str = "Не удалось загрузить YouTube. Пров�
 const BAR: f32 = 76.;
 const WHITE: u32 = 0xffffffff;
 const SKY: u32 = 0xffa3dfff;
+const SEARCH_BUTTON: std::ops::Range<f32> = 1110. ..1310.;
+
+// The in-page field can request Orbit's search UI. It never sends typed text
+// or receives a response. Keep the native toolbar usable if YouTube changes.
+const SEARCH_CLICK: &str = r#"
+(() => {
+    if (window !== top || location.origin !== 'https://www.youtube.com') return;
+    const installed = Symbol.for('orbit.youtube.search');
+    if (document[installed] || !window.chrome?.webview) return;
+    document[installed] = true;
+    document.addEventListener('click', event => {
+        if (!event.isTrusted || event.button !== 0) return;
+        const field = event.composedPath().find(node => node instanceof HTMLInputElement);
+        if (!field || !['search', 'text'].includes(field.type)) return;
+        if (!field.matches('input[name="search_query"], ytd-searchbox input#search, yt-searchbox input[role="combobox"]')) return;
+        window.chrome.webview.postMessage('orbit.youtube.search');
+    }, true);
+})();
+"#;
+
+fn search_signal(source: &str, current: &str, json: &str) -> bool {
+    source.starts_with("https://www.youtube.com/")
+        && source == current
+        && json == r#""orbit.youtube.search""#
+}
 
 #[derive(Clone)]
 pub enum Page {
@@ -98,6 +123,7 @@ enum Event {
     Loaded,
     Full(bool),
     Key(usize),
+    Search,
     Navigate(String),
 }
 struct Child(ICoreWebView2Controller);
@@ -115,7 +141,7 @@ struct View {
 pub struct Viewer {
     hwnd: isize,
     retry_at: Option<Instant>,
-    retried: bool,
+    retries: u8,
     page: Page,
     url: String,
     tx: Rc<Sender<Event>>,
@@ -126,6 +152,8 @@ pub struct Viewer {
     loaded: bool,
     wide: bool,
     video_full: bool,
+    search_requested: bool,
+    keyboard_active: bool,
     at_edge: Option<Instant>,
     pub close: bool,
 }
@@ -148,6 +176,28 @@ impl Viewer {
     pub fn failure(&self) -> Option<&str> {
         self.error
     }
+    fn pending(hwnd: isize, page: Page) -> Self {
+        let (tx, rx) = channel();
+        Self {
+            hwnd,
+            retry_at: None,
+            retries: 0,
+            page,
+            tx: Rc::new(tx),
+            rx,
+            view: None,
+            error: None,
+            opened: Instant::now(),
+            loaded: false,
+            wide: false,
+            video_full: false,
+            search_requested: false,
+            keyboard_active: false,
+            at_edge: None,
+            close: false,
+            url: String::new(),
+        }
+    }
     pub fn open(hwnd: isize, page: Page) -> Self {
         #[cfg(not(test))]
         let dir = std::env::var_os("LOCALAPPDATA")
@@ -160,24 +210,7 @@ impl Viewer {
                 .unwrap()
                 .join(format!("target/test-webview-{}", std::process::id())),
         );
-        let (tx, rx) = channel();
-        let mut this = Self {
-            hwnd,
-            retry_at: None,
-            retried: false,
-            page,
-            tx: Rc::new(tx),
-            rx,
-            view: None,
-            error: None,
-            opened: Instant::now(),
-            loaded: false,
-            wide: false,
-            video_full: false,
-            at_edge: None,
-            close: false,
-            url: String::new(),
-        };
+        let mut this = Self::pending(hwnd, page);
         let Some(dir) = dir.filter(|d| std::fs::create_dir_all(d).is_ok()) else {
             this.error = Some("Не удалось открыть папку настроек Orbit.");
             return this;
@@ -227,8 +260,7 @@ impl Viewer {
             }));
         let opts = CoreWebView2EnvironmentOptions::default();
         if self.page.online() {
-            // HTTPS with HTTP/1.1 consistently loaded the YouTube front page on
-            // the target connection where HTTP/2 repeatedly aborted (status 9).
+            // HTTP/1.1 reduced, but did not eliminate, network aborts on this connection.
             opts.set_additional_browser_arguments("--disable-quic --disable-http2".into());
         } else {
             opts.set_additional_browser_arguments(
@@ -265,7 +297,8 @@ impl Viewer {
         prefs.SetIsStatusBarEnabled(false)?;
         prefs.SetIsZoomControlEnabled(false)?;
         prefs.SetIsBuiltInErrorPageEnabled(false)?;
-        prefs.SetIsWebMessageEnabled(false)?;
+        let site = self.page.online();
+        prefs.SetIsWebMessageEnabled(site)?;
         prefs.SetAreHostObjectsAllowed(false)?;
         prefs
             .cast::<ICoreWebView2Settings3>()?
@@ -279,7 +312,33 @@ impl Viewer {
                 .SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK);
         }
         let mut token = 0;
-        let site = self.page.online();
+        if site {
+            let tx = self.tx.as_ref().clone();
+            // Only the top-level WebView subscribes, never an embedded frame.
+            web.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |web, args| {
+                    if let (Some(w), Some(a)) = (web, args) {
+                        let mut ptr = PWSTR::null();
+                        a.Source(&mut ptr)?;
+                        let source = CoTaskMemPWSTR::from(ptr).to_string();
+                        if !source.starts_with("https://www.youtube.com/") {
+                            return Ok(());
+                        }
+                        let mut ptr = PWSTR::null();
+                        w.Source(&mut ptr)?;
+                        let current = CoTaskMemPWSTR::from(ptr).to_string();
+                        let mut ptr = PWSTR::null();
+                        a.WebMessageAsJson(&mut ptr)?;
+                        let json = CoTaskMemPWSTR::from(ptr).to_string();
+                        if search_signal(&source, &current, &json) {
+                            let _ = tx.send(Event::Search);
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
         let local = self.url.clone();
         web.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -389,7 +448,7 @@ impl Viewer {
                 if let Some(a) = args {
                     let mut key = 0;
                     a.VirtualKey(&mut key)?;
-                    if matches!(key, 27 | 122 | 166 | 167 | 116) {
+                    if matches!(key, 27 | 122 | 166 | 167 | 116) || site && key == 114 {
                         let mut state = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                         a.PhysicalKeyStatus(&mut state)?;
                         a.SetHandled(true)?;
@@ -420,21 +479,26 @@ impl Viewer {
                     }
                 }
                 Event::Failed(e) => self.error = Some(e),
-                Event::ConnectionLost if !self.loaded && !self.retried => {
-                    // Retry only an initial GET, never a later form submission.
-                    self.retried = true;
-                    self.retry_at = Some(Instant::now() + Duration::from_millis(950));
+                Event::ConnectionLost if !self.loaded && self.retries < 2 => {
+                    // Retry only the URL of the initial GET, never a form submission.
+                    let wait = if self.retries == 0 { 950 } else { 3100 };
+                    self.retries += 1;
+                    self.retry_at = Some(Instant::now() + Duration::from_millis(wait));
                 }
                 Event::ConnectionLost => self.error = Some(NETWORK),
                 Event::Loaded => {
                     self.loaded = true;
                     self.retry_at = None;
+                    if self.page.online() {
+                        self.js(SEARCH_CLICK);
+                    }
                 }
                 Event::Full(full) => {
-                    self.video_full = full;
+                    self.video_full = full && !self.keyboard_active;
                     self.wide = false;
                 }
                 Event::Key(k) => self.key(k),
+                Event::Search => self.key(114),
                 Event::Navigate(url) => {
                     if let Some(v) = &self.view {
                         unsafe {
@@ -489,8 +553,9 @@ impl Viewer {
                     right: w,
                     bottom: h,
                 });
-                let _ = v.child.0.SetIsVisible(self.loaded);
-                if active && self.loaded {
+                let visible = self.loaded && !self.keyboard_active;
+                let _ = v.child.0.SetIsVisible(visible);
+                if active && visible {
                     let _ = v
                         .child
                         .0
@@ -506,8 +571,59 @@ impl Viewer {
             }
         }
     }
+    pub fn take_search(&mut self) -> bool {
+        std::mem::take(&mut self.search_requested)
+            && self.loaded
+            && self.error.is_none()
+            && !self.close
+            && !self.keyboard_active
+    }
+    pub fn pause_for_keyboard(&mut self) {
+        if !self.page.online() || self.keyboard_active {
+            return;
+        }
+        self.keyboard_active = true;
+        self.search_requested = false;
+        self.wide = false;
+        self.at_edge = None;
+        if self.video_full {
+            self.js("if(document.fullscreenElement) document.exitFullscreen().catch(()=>{})");
+            self.video_full = false;
+        }
+        if let Some(v) = &self.view {
+            unsafe {
+                let _ = v.child.0.SetIsVisible(false);
+            }
+        }
+    }
+    pub fn finish_search(&mut self, query: Option<&str>) {
+        if !std::mem::take(&mut self.keyboard_active) || !self.page.online() {
+            return;
+        }
+        let Some(query) = query.filter(|q| !q.trim().is_empty()) else {
+            return;
+        };
+        self.url = crate::library::youtube_url(query);
+        self.page = Page::Site(self.url.clone());
+        self.loaded = false;
+        self.opened = Instant::now();
+        self.retry_at = None;
+        self.retries = 0;
+        if let Some(v) = &self.view {
+            if unsafe { v.web.Navigate(&HSTRING::from(&self.url)) }.is_err() {
+                self.view = None;
+                self.error = Some(NETWORK);
+            }
+        }
+    }
     pub fn key(&mut self, k: usize) {
+        if self.keyboard_active {
+            return;
+        }
         match k {
+            89 | 114 if self.page.online() && self.loaded && self.error.is_none() => {
+                self.search_requested = true;
+            }
             13 | 32 | 116 if self.error.is_some() => {
                 *self = Self::open(self.hwnd, self.page.clone());
             }
@@ -580,6 +696,8 @@ impl Viewer {
                 self.key(167);
             } else if (405. ..480.).contains(&x) {
                 self.key(116);
+            } else if SEARCH_BUTTON.contains(&x) {
+                self.key(114);
             }
         }
     }
@@ -610,6 +728,22 @@ impl Viewer {
         }
         c.label(self.page.title(), 525., 0., 550., BAR, 30., 6, WHITE, 1);
         if self.loaded && self.error.is_none() {
+            if self.page.online() {
+                c.icon('\u{e721}', 1141., 38., 24., WHITE);
+                c.text("Поиск", 1162., 0., 87., BAR, 22., false, WHITE, 0);
+                c.text(
+                    if pad { "Y" } else { "F3" },
+                    1257.,
+                    0.,
+                    48.,
+                    BAR,
+                    20.,
+                    false,
+                    SKY,
+                    0,
+                );
+                c.line(1317., 16., 1317., 60., 1., 0x50ffffff);
+            }
             c.icon('\u{e740}', 1360., 38., 24., WHITE);
             c.text("Во весь экран", 1382., 0., 165., BAR, 21., false, WHITE, 0);
             c.text(
@@ -685,6 +819,75 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn network_retry_is_bounded_and_never_replays_a_loaded_page() {
+        let make = || Viewer::pending(0, Page::Site("https://www.youtube.com/".into()));
+        let mut v = make();
+        for i in 1..=2 {
+            assert!(v.tx.send(Event::ConnectionLost).is_ok());
+            assert!(v.tick());
+            assert_eq!(v.retries, i);
+            assert!(v.error.is_none() && v.retry_at.take().is_some());
+        }
+        assert!(v.tx.send(Event::ConnectionLost).is_ok());
+        assert!(v.tick());
+        assert_eq!(v.failure(), Some(NETWORK));
+        let mut v = make();
+        v.loaded = true;
+        assert!(v.tx.send(Event::ConnectionLost).is_ok());
+        assert!(v.tick());
+        assert!(v.retry_at.is_none());
+        assert_eq!(v.failure(), Some(NETWORK));
+    }
+
+    #[test]
+    fn strict_top_level_search_signal() {
+        let url = "https://www.youtube.com/watch?v=demo";
+        let msg = r#""orbit.youtube.search""#;
+        assert!(search_signal(url, url, msg));
+        assert!(!search_signal(url, "https://www.youtube.com/", msg));
+        assert!(!search_signal(url, url, r#"{"query":"sample"}"#));
+        for other in [
+            "https://accounts.google.com/",
+            "file:///C:/player.html",
+            "https://www.youtube.com.fake.invalid/",
+            "https://www.youtube.com@fake.invalid/",
+        ] {
+            assert!(!search_signal(other, other, msg));
+        }
+    }
+    #[test]
+    fn keyboard_opens_once_and_cancel_preserves_video() {
+        let mut v = Viewer::pending(0, Page::Site(crate::library::youtube_url("")));
+        v.loaded = true;
+        v.url = "https://www.youtube.com/watch?v=sample".into();
+        v.click(1180., 36.);
+        assert!(v.take_search());
+        assert!(!v.take_search());
+        v.video_full = true;
+        v.pause_for_keyboard();
+        assert!(!v.video_full);
+        v.key(89);
+        assert!(!v.take_search());
+        v.finish_search(None);
+        assert_eq!(v.url, "https://www.youtube.com/watch?v=sample");
+        assert!(v.loaded);
+        v.key(114);
+        assert!(v.take_search());
+        v.pause_for_keyboard();
+        v.finish_search(Some("Луна + солнце"));
+        assert_eq!(v.url, crate::library::youtube_url("Луна + солнце"));
+        assert!(!v.loaded);
+        v.loaded = true;
+        v.key(89);
+        assert!(v.take_search());
+        let mut local = Viewer::pending(0, Page::Media(PathBuf::new(), false));
+        local.loaded = true;
+        local.key(114);
+        local.key(89);
+        local.click(1180., 36.);
+        assert!(!local.take_search());
+    }
     #[test]
     fn only_expected_pages() {
         assert!(allowed_site("https://www.youtube.com/watch?v=video"));

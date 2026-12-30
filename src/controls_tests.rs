@@ -56,7 +56,7 @@ fn cancel_returns_to_same_page() {
 #[test]
 fn network_actions_require_explicit_approval() {
     let mut c = example(Tab::Network);
-    c.click(603., 370.);
+    c.click(603., 456.);
     c.key(40, false);
     c.key(13, false);
     assert!(matches!(
@@ -78,6 +78,95 @@ fn network_actions_require_explicit_approval() {
     ));
     c.key(13, false);
     assert!(c.task.is_none());
+}
+fn sample_networks(c: &mut Controls) {
+    let mut home = network::fixture("Home", Security::Wpa2);
+    home.saved = Some("Home".into());
+    home.signal = 100;
+    let mut other = network::fixture("Студия", Security::Wpa2);
+    other.saved = Some("Studio".into());
+    other.signal = 62;
+    let mut open = network::fixture("Гости", Security::Open);
+    open.signal = 44;
+    let mut closed = network::fixture("Office", Security::Unsupported);
+    closed.signal = 23;
+    let (tx, rx) = mpsc::channel();
+    c.modal = Some(Modal::Scanning(rx));
+    tx.send(Ok(vec![
+        home,
+        network::fixture("Orbit 5G", Security::Wpa3),
+        other,
+        open,
+        closed,
+    ]))
+    .unwrap();
+    assert!(c.tick(0.01, false, true));
+}
+#[test]
+fn nearby_signal_and_picker_cancel() {
+    let mut c = example(Tab::Network);
+    assert!(matches!(c.rows()[0].action, Command::Nearby));
+    c.nav = false;
+    // A background status read can be pending while the scan finishes.
+    let (_sender, read) = mpsc::channel();
+    c.task = Some(read);
+    sample_networks(&mut c);
+    c.key(13, false);
+    assert!(c.take_wifi().is_none());
+    assert!(matches!(c.modal, Some(Modal::Pick(_))));
+    c.key(40, false);
+    c.key(13, false);
+    assert_eq!(c.take_wifi().unwrap().name, "Orbit 5G");
+    assert!(c.take_wifi().is_none());
+    c.wifi_cancel();
+    assert!(matches!(
+        c.modal,
+        Some(Modal::Pick(Picker { index: 1, .. }))
+    ));
+    assert!(!c.changing_network);
+    c.key(27, false);
+    assert!(c.modal.is_none());
+}
+#[test]
+fn saved_open_and_unsupported_networks_require_no_password() {
+    let mut c = example(Tab::Network);
+    c.nav = false;
+    sample_networks(&mut c);
+    c.click(710., OPTIONS + LINE * 2. + 23.);
+    assert!(
+        matches!(&c.modal,Some(Modal::Ask{change:Change::Wifi(name,true), yes:false}) if name=="Studio")
+    );
+    assert!(c.take_wifi().is_none());
+    c.key(27, false);
+    c.key(40, false);
+    c.key(13, false);
+    assert!(
+        matches!(&c.modal,Some(Modal::Ask{change:Change::Nearby(n),yes:false}) if n.protection==Security::Open)
+    );
+    c.key(13, false);
+    c.key(40, false);
+    c.key(13, false);
+    assert!(c.take_wifi().is_none());
+    assert!(c.task.is_none());
+    assert!(matches!(
+        c.modal,
+        Some(Modal::Pick(Picker { index: 4, .. }))
+    ));
+}
+#[test]
+fn scan_errors_are_visible_and_back_dismisses_scan() {
+    let mut c = example(Tab::Network);
+    let (tx, rx) = mpsc::channel();
+    c.modal = Some(Modal::Scanning(rx));
+    tx.send(Err("Тестовая ошибка".to_owned())).unwrap();
+    c.tick(0.01, false, true);
+    assert!(c.modal.is_none());
+    assert_eq!(c.note.as_ref().unwrap().0, "Тестовая ошибка");
+    let (tx, rx) = mpsc::channel();
+    c.modal = Some(Modal::Scanning(rx));
+    assert!(!c.key(27, false));
+    assert!(c.modal.is_none());
+    assert!(tx.send(Ok(Vec::new())).is_err());
 }
 #[test]
 fn preview_times_out_or_loses_focus() {
@@ -125,7 +214,20 @@ fn control_frames() {
         let mut c = example(tab);
         c.nav = false;
         save(&c, name);
-        if tab != Tab::Sound {
+        if tab == Tab::Network {
+            sample_networks(&mut c);
+            c.key(40, false);
+            save(&c, "nearby");
+            c.key(40, false);
+            c.key(40, false);
+            c.key(13, false);
+            save(&c, "open-wifi");
+            c.key(27, false);
+            c.key(27, false);
+            c.key(40, false);
+            c.key(13, false);
+            save(&c, "network-list");
+        } else if tab != Tab::Sound {
             c.key(13, false);
             save(&c, &format!("{name}-list"));
         }

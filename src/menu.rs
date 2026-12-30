@@ -44,7 +44,6 @@ use Card::*;
 pub enum Panel {
     Home,
     Settings,
-    SearchBox,
     Exit,
     Help,
     Remove,
@@ -68,7 +67,8 @@ pub enum Action {
     Auto,
     System,
     Forget,
-    Submit,
+    OpenSearch,
+    Updates,
     Subscriptions,
     History,
     Motion,
@@ -205,7 +205,6 @@ pub struct Menu {
     pub autorun: bool,
     pub installed: bool,
     pub erase: bool,
-    pub query: String,
     pub pad: bool,
     pub time: String,
     pub toast: Option<(String, Instant)>,
@@ -225,7 +224,6 @@ impl Menu {
             autorun: false,
             installed: false,
             erase: false,
-            query: String::new(),
             pad: false,
             time: system::time(),
             toast: None,
@@ -441,19 +439,16 @@ impl Menu {
         if self.motion {
             self.mov.sheet = 0.;
         }
-        if p == Panel::SearchBox {
-            self.query.clear();
-        }
         if p == Panel::Uninstall {
             self.erase = false;
         }
     }
     fn count(&self) -> usize {
         match self.panel {
-            Panel::Settings => 8,
+            Panel::Settings => 9,
             Panel::Uninstall if self.installed => 3,
             Panel::Uninstall => 2,
-            Panel::Remove | Panel::Exit | Panel::SearchBox => 2,
+            Panel::Remove | Panel::Exit => 2,
             _ => 1,
         }
     }
@@ -518,17 +513,18 @@ impl Menu {
                 (Panel::Settings, 1) => return Action::Fullscreen,
                 (Panel::Settings, 2) => return Action::Motion,
                 (Panel::Settings, 3) => return Action::System,
-                (Panel::Settings, 4) => {
+                (Panel::Settings, 4) => return Action::Updates,
+                (Panel::Settings, 5) => {
                     self.close();
                     self.goto(1);
                     return Action::Do(Scan);
                 }
-                (Panel::Settings, 5) => self.open(Panel::Help),
-                (Panel::Settings, 6) => self.open(Panel::Uninstall),
-                (Panel::Settings, 7) => self.open(Panel::Exit),
+                (Panel::Settings, 6) => self.open(Panel::Help),
+                (Panel::Settings, 7) => self.open(Panel::Uninstall),
+                (Panel::Settings, 8) => self.open(Panel::Exit),
                 (Panel::Uninstall, 0) => {
                     self.open(Panel::Settings);
-                    self.focus = Choice(6);
+                    self.focus = Choice(7);
                 }
                 (Panel::Uninstall, 1) if self.installed => {
                     self.erase = !self.erase;
@@ -539,14 +535,13 @@ impl Menu {
                         erase: self.erase || !self.installed,
                     }
                 }
-                (Panel::SearchBox, 0) => return Action::Submit,
                 (Panel::Exit, 1) => return Action::Quit,
                 (Panel::Remove, 1) => return Action::Forget,
                 _ => self.close(),
             },
             Tool(i) => match i {
                 0..=2 => self.goto(i),
-                3 => self.open(Panel::SearchBox),
+                3 => return Action::OpenSearch,
                 4 => self.open(Panel::Help),
                 5 => self.open(Panel::Settings),
                 _ => self.open(Panel::Exit),
@@ -559,12 +554,12 @@ impl Menu {
                 self.choose(i);
                 match self.current() {
                     Library => self.goto(1),
-                    Search => self.open(Panel::SearchBox),
+                    Search => return Action::OpenSearch,
                     c => return Action::Do(c),
                 }
             }
             Quick(i) => match self.quick()[i] {
-                self::Quick::Find => self.open(Panel::SearchBox),
+                self::Quick::Find => return Action::OpenSearch,
                 self::Quick::Subs => return Action::Subscriptions,
                 self::Quick::History => return Action::History,
                 self::Quick::All => self.goto(1),
@@ -643,9 +638,8 @@ impl Menu {
         (
             800.,
             match self.panel {
-                Panel::Settings => 758.,
+                Panel::Settings => 831.,
                 Panel::Uninstall => 530.,
-                Panel::SearchBox => 426.,
                 Panel::Help => 540.,
                 _ => 370.,
             },

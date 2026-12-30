@@ -1,9 +1,11 @@
 use crate::{
     embed::{Page, Viewer},
     gfx::Canvas,
+    keyboard::{Entry, Keyboard},
     library,
     menu::{Action, Card, Menu, Panel, Target},
     system,
+    updates::Center,
 };
 use std::{
     cell::Cell,
@@ -265,6 +267,8 @@ fn scan() -> Receiver<Vec<library::Game>> {
 }
 struct Controller {
     app: Menu,
+    keyboard: Option<Keyboard>,
+    updates: Center,
     controls: Option<crate::controls::Controls>,
     viewer: Option<Viewer>,
     browser: Option<crate::browser::Browser>,
@@ -280,6 +284,8 @@ impl Controller {
         let now = Instant::now();
         Self {
             app: Menu::new(),
+            keyboard: None,
+            updates: Center::default(),
             controls: None,
             viewer: None,
             browser: None,
@@ -294,15 +300,80 @@ impl Controller {
     fn reload(&mut self) {
         self.incoming = Some(scan());
     }
+    fn keyboard_events(&mut self, hwnd: H) -> bool {
+        if let Some(accepted) = self.keyboard.as_ref().and_then(|k| k.done) {
+            let Some(k) = self.keyboard.take() else {
+                return false;
+            };
+            match k.entry {
+                Entry::Search(query) => {
+                    if let Some(v) = &mut self.viewer {
+                        v.finish_search(accepted.then_some(query.as_str()));
+                    } else if accepted {
+                        self.app.close();
+                        self.viewer =
+                            Some(Viewer::open(hwnd, Page::Site(library::youtube_url(&query))));
+                    }
+                }
+                Entry::Wifi {
+                    target,
+                    password,
+                    remember,
+                } => {
+                    if let Some(panel) = &mut self.controls {
+                        if accepted {
+                            panel.wifi_input(target, password, remember)
+                        } else {
+                            panel.wifi_cancel()
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        if self.keyboard.is_none() {
+            if let Some(n) = self.controls.as_mut().and_then(|p| p.take_wifi()) {
+                self.keyboard = Some(Keyboard::wifi(n));
+                return true;
+            }
+            if let Some(v) = &mut self.viewer {
+                if v.take_search() {
+                    v.pause_for_keyboard();
+                    if hwnd != 0 {
+                        unsafe {
+                            SetFocus(hwnd);
+                        }
+                    }
+                    self.keyboard = Some(Keyboard::search());
+                    return true;
+                }
+            }
+        }
+        false
+    }
     fn execute(&mut self, hwnd: H, what: Action) -> bool {
         use Action::*;
         let m = &mut self.app;
         let mut refresh = false;
         let result = match what {
+            OpenSearch => {
+                self.keyboard = Some(Keyboard::search());
+                Ok(())
+            }
+            Updates => {
+                m.focus = Target::Choice(4);
+                self.updates.open();
+                Ok(())
+            }
             System => {
                 m.focus = Target::Choice(3);
                 self.controls = Some(crate::controls::Controls::open(hwnd));
                 Ok(())
+            }
+            Quit | Uninstall { .. } if self.updates.installing() => {
+                m.close();
+                m.notice("Дождись завершения установки обновления.");
+                return false;
             }
             Quit => return true,
             Uninstall { erase } => {
@@ -332,14 +403,10 @@ impl Controller {
                     "Автозапуск выключен"
                 })
             }),
-            Subscriptions | History | Submit | Do(Card::YouTube) => {
+            Subscriptions | History | Do(Card::YouTube) => {
                 let url = match what {
                     Subscriptions => "https://www.youtube.com/feed/subscriptions".to_owned(),
                     History => "https://www.youtube.com/feed/history".to_owned(),
-                    Submit => {
-                        m.close();
-                        library::youtube_url(&m.query)
-                    }
                     _ => library::youtube_url(""),
                 };
                 self.viewer = Some(Viewer::open(hwnd, Page::Site(url)));
@@ -399,6 +466,14 @@ impl Controller {
         false
     }
     fn key(&mut self, k: usize, shift: bool) -> Action {
+        if let Some(board) = &mut self.keyboard {
+            board.key(k);
+            return Action::None;
+        }
+        if self.updates.active {
+            self.updates.key(k);
+            return Action::None;
+        }
         if let Some(p) = &mut self.controls {
             if p.key(k, shift) {
                 self.controls = None;
@@ -422,11 +497,8 @@ impl Controller {
         match k {
             27 => m.back(),
             13 => return m.activate(m.focus),
-            32 if m.panel != Panel::SearchBox => return m.activate(m.focus),
-            8 if m.panel == Panel::SearchBox => {
-                m.query.pop();
-            }
-            37 | 39 if m.panel != Panel::SearchBox => m.navigate(if k == 37 { -1 } else { 1 }, 0),
+            32 => return m.activate(m.focus),
+            37 | 39 => m.navigate(if k == 37 { -1 } else { 1 }, 0),
             38 | 40 => m.navigate(0, if k == 38 { -1 } else { 1 }),
             9 if m.panel != Panel::Home => m.navigate(0, if shift { -1 } else { 1 }),
             9 | 33 | 34 if m.panel == Panel::Home => {
@@ -434,7 +506,7 @@ impl Controller {
             }
             122 => return Action::Fullscreen,
             89 if m.panel == Panel::Home => return Action::Do(Card::YouTube),
-            70 | 191 if m.panel == Panel::Home => m.open(Panel::SearchBox),
+            70 | 191 if m.panel == Panel::Home => return Action::OpenSearch,
             46 if m.panel == Panel::Home => m.remove(),
             116 if m.panel == Panel::Home => return Action::Do(Card::Scan),
             36 if m.panel == Panel::Home => m.choose(0),
@@ -444,21 +516,21 @@ impl Controller {
         Action::None
     }
     fn text(&mut self, unit: usize) {
-        if self.viewer.is_some() || self.browser.is_some() || self.controls.is_some() {
-            return;
-        }
-        if self.app.panel == Panel::SearchBox && self.app.query.chars().count() < 150 {
-            if let Some(ch) = char::from_u32(unit as u32).filter(|c| !c.is_control()) {
-                self.app.query.push(ch);
-                self.app.focus = Target::Choice(0);
-            }
+        if let Some(board) = &mut self.keyboard {
+            board.text(unit);
         }
     }
     fn tick(&mut self, active: bool, virtual_pad: Option<u16>) -> (bool, Action) {
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.12);
         self.last_tick = now;
-        let mut dirty = false;
+        let mut dirty = self.updates.tick();
+        if self.app.motion && active {
+            dirty |= self.updates.animate(dt);
+        }
+        if let Some(board) = &mut self.keyboard {
+            dirty |= board.tick(dt, self.app.motion && active);
+        }
         if let Some(panel) = &mut self.controls {
             dirty |= panel.tick(dt, self.app.motion, active);
         } else if let Some(v) = &mut self.viewer {
@@ -540,6 +612,13 @@ impl Controller {
         }
         self.last_pad = p;
         dirty |= self.app.tick(dt);
+        if let Some(board) = &mut self.keyboard {
+            if pressed != 0 {
+                board.pad(pressed);
+                dirty = true;
+            }
+            return (dirty, Action::None);
+        }
         let buttons = [
             (0x2000, 27),
             (0x1000, 13),
@@ -672,7 +751,7 @@ pub fn run() {
                     0x100 => {
                         let repeat = msg.data & (1 << 30) != 0;
                         if !repeat || matches!(msg.key, 8 | 37..=40) {
-                            let typing = ctl.app.panel == Panel::SearchBox;
+                            let typing = ctl.keyboard.is_some();
                             if typing {
                                 TranslateMessage(&msg);
                             }
@@ -694,7 +773,13 @@ pub fn run() {
                             width,
                             height,
                         );
-                        if let Some(panel) = &mut ctl.controls {
+                        if let Some(board) = &mut ctl.keyboard {
+                            board.click(x, y);
+                            dirty = true;
+                        } else if ctl.updates.active {
+                            ctl.updates.click(x, y);
+                            dirty = true;
+                        } else if let Some(panel) = &mut ctl.controls {
                             if panel.click(x, y) {
                                 ctl.controls = None;
                             }
@@ -713,7 +798,11 @@ pub fn run() {
                         }
                         dispatch = false;
                     }
-                    0x20a if ctl.controls.is_some() => {
+                    0x20a
+                        if ctl.controls.is_some()
+                            || ctl.keyboard.is_some()
+                            || ctl.updates.active =>
+                    {
                         let up = ((msg.key >> 16) as i16) > 0;
                         ctl.key(if up { 38 } else { 40 }, false);
                         dirty = true;
@@ -744,6 +833,7 @@ pub fn run() {
                 DestroyWindow(hwnd);
                 break;
             }
+            dirty |= ctl.keyboard_events(hwnd);
             if ctl.viewer.as_ref().is_some_and(|v| v.close) {
                 ctl.viewer = None;
                 if active {
@@ -774,7 +864,8 @@ pub fn run() {
                     dirty = true;
                 }
             }
-            let anim = (ctl.app.motion && ctl.controls.as_ref().is_some_and(|p| p.animate()))
+            let anim = (ctl.app.motion && ctl.keyboard.as_ref().is_some_and(|p| p.animate()))
+                || (ctl.app.motion && ctl.controls.as_ref().is_some_and(|p| p.animate()))
                 || ctl.viewer.is_none()
                     && ((ctl.app.motion && ctl.browser.as_ref().is_some_and(|b| b.animate()))
                         || ctl.app.animating()
@@ -801,7 +892,11 @@ pub fn run() {
             }
             if dirty {
                 FAST.set(false);
-                if let Some(panel) = &ctl.controls {
+                if let Some(board) = &ctl.keyboard {
+                    board.render(&c, ctl.app.pad);
+                } else if ctl.updates.active {
+                    ctl.updates.render(&c, ctl.app.pad);
+                } else if let Some(panel) = &ctl.controls {
                     panel.render(&c, ctl.app.pad);
                 } else if let Some(v) = &ctl.viewer {
                     v.render(&c, ctl.app.pad);

@@ -12,6 +12,7 @@ fn runtime_check(page: Page, title: &str, script: &str) {
         let canvas = Canvas::new();
         let hwnd = create(&w(title), &canvas);
         assert_ne!(hwnd, 0);
+        let youtube = matches!(&page, Page::Site(_));
         let mut v = Viewer::open(hwnd, page);
         let start = Instant::now();
         let mut m = MSG::default();
@@ -39,12 +40,23 @@ fn runtime_check(page: Page, title: &str, script: &str) {
                 observed = error.to_string();
                 break;
             }
-            if probe.is_none() {
+            if youtube && observed == "true" {
+                if v.take_search() {
+                    v.pause_for_keyboard();
+                    v.layout(1280, 720, false);
+                    v.finish_search(None);
+                    v.layout(1280, 720, false);
+                    v.key(114);
+                    assert!(v.take_search());
+                    success = true;
+                    break;
+                }
+            } else if probe.is_none() {
                 probe = v.probe(script);
             }
             if let Some(Ok(value)) = probe.as_ref().map(Receiver::try_recv) {
                 observed = value;
-                if observed == "true" {
+                if observed == "true" && !youtube {
                     success = true;
                     break;
                 }
@@ -93,7 +105,12 @@ fn real_youtube_home() {
     runtime_check(
         Page::Site(library::youtube_url("")),
         "OrbitTestYouTube",
-        r#"location.hostname==='www.youtube.com' && !!document.querySelector('ytd-app')"#,
+        r#"(() => {
+          if(location.hostname!=='www.youtube.com' || !document.querySelector('ytd-app') ||
+             !document[Symbol.for('orbit.youtube.search')]) return false;
+          window.chrome.webview.postMessage('orbit.youtube.search');
+          return true;
+        })()"#,
     );
 }
 fn finish(c: &mut Controller) {
@@ -125,15 +142,22 @@ fn keyboard_focus_and_search() {
     c.key(39, false);
     assert_eq!(c.key(13, false), Action::History);
     c.key(39, false);
-    c.key(13, false);
-    assert_eq!(c.app.panel, Panel::SearchBox);
-    for ch in "Привет мир".chars() {
-        c.text(ch as usize);
+    let action = c.key(13, false);
+    assert_eq!(action, Action::OpenSearch);
+    assert!(!c.execute(0, action));
+    for unit in "Привет мир".encode_utf16() {
+        c.text(unit as usize);
     }
     c.key(8, false);
-    assert_eq!(c.app.query, "Привет ми");
-    assert_eq!(c.key(13, false), Action::Submit);
-    c.key(27, false);
+    assert!(matches!(
+        c.keyboard.as_ref().map(|k| &k.entry),
+        Some(Entry::Search(s)) if s == "Привет ми"
+    ));
+    assert_eq!(c.key(13, false), Action::None);
+    assert_eq!(c.keyboard.as_ref().unwrap().done, Some(true));
+    // Stop before the event handler opens WebView2.
+    c.keyboard = None;
+    c.app.close();
     assert_eq!(c.app.current(), Card::YouTube);
     assert_eq!(c.key(122, false), Action::Fullscreen);
     c.key(27, false);
@@ -159,7 +183,7 @@ fn uninstall_is_explicit_and_data_is_opt_in() {
     };
     c.app.installed = true;
     c.app.open(Panel::Settings);
-    assert_eq!(c.app.activate(Target::Choice(6)), Action::None);
+    assert_eq!(c.app.activate(Target::Choice(7)), Action::None);
     assert_eq!(c.app.panel, Panel::Uninstall);
     assert_eq!(c.app.focus, Target::Choice(0));
     assert!(!c.app.erase);
@@ -180,9 +204,10 @@ fn uninstall_is_explicit_and_data_is_opt_in() {
     assert!(!c.app.erase);
     c.key(13, false);
     assert_eq!(c.app.panel, Panel::Settings);
+    assert_eq!(c.app.focus, Target::Choice(7));
     shot(&mut c, "installed-settings");
     c.app.installed = false;
-    c.app.activate(Target::Choice(6));
+    c.app.activate(Target::Choice(7));
     assert_eq!(c.app.focus, Target::Choice(0));
     c.key(40, false);
     shot(&mut c, "portable-reset");
@@ -239,6 +264,10 @@ fn list_wrap_and_motion() {
     assert_eq!(c.key(13, false), Action::Fullscreen);
     c.key(40, false);
     assert_eq!(c.key(13, false), Action::Motion);
+    c.key(40, false);
+    assert_eq!(c.key(13, false), Action::System);
+    c.key(40, false);
+    assert_eq!(c.key(13, false), Action::Updates);
     c.app.motion = false;
     c.app.settle();
     c.key(27, false);
@@ -335,10 +364,12 @@ fn frames() {
     c.key(39, false);
     shot(&mut c, "actions");
     c.key(27, false);
-    c.key(70, false);
-    c.app.query = "Большой Барьерный риф".to_owned();
-    shot(&mut c, "search");
-    c.key(27, false);
+    let action = c.key(70, false);
+    assert_eq!(action, Action::OpenSearch);
+    assert!(!c.execute(0, action));
+    assert_eq!(c.key(27, false), Action::None);
+    assert!(c.keyboard_events(0));
+    assert!(c.keyboard.is_none() && c.viewer.is_none());
     c.key(9, false);
     shot(&mut c, "games");
     c.key(9, false);

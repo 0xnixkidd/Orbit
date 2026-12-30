@@ -62,6 +62,9 @@ impl Controls {
                 .map(|d| format!("{}   ·   {}", size(d.current), rate(d.current)))
                 .unwrap_or_else(|| "Параметры дисплея недоступны".into()),
             Tab::Network => {
+                if self.changing_network {
+                    return "Ожидаю подтверждения подключения…".into();
+                }
                 if self.task.is_some() {
                     return "Обновление состояния подключения…".into();
                 }
@@ -95,7 +98,7 @@ impl Controls {
             Tab::Sound=>"Меняется общая громкость текущего устройства вывода, включая игры и видео.",
             Tab::Display=>"Выбери режим для экрана с Orbit. Без подтверждения прежнее изображение вернётся через 15 секунд.",
             Tab::Network if !self.net.message.is_empty()=>&self.net.message,
-            Tab::Network=>"Доступны профили Wi-Fi, сохранённые на этом компьютере. Пароли в Orbit не вводятся.",
+            Tab::Network=>"Выбери «Доступные сети Wi-Fi», чтобы найти новую сеть и ввести пароль с экранной клавиатуры.",
             Tab::Power=>"Эти настройки действуют при подключении к розетке. При работе от батареи параметры не изменятся.",
         }
     }
@@ -213,6 +216,39 @@ impl Controls {
             );
         }
         match &self.modal {
+            Some(Modal::Scanning(_)) => {
+                c.fill(0., 0., 1600., 900., 0xb0000000);
+                c.fill(360., 280., 880., 340., 0xff303135);
+                c.outline(360., 280., 880., 340., 0., 1., 0x60ffffff);
+                c.icon('\u{e701}', 800., 352., 55., SKY);
+                c.label(
+                    "Поиск сетей Wi-Fi…",
+                    390.,
+                    387.,
+                    820.,
+                    78.,
+                    35.,
+                    6,
+                    WHITE,
+                    1,
+                );
+                picked(c, 610., 498., 380., 72., true, false);
+                c.label(
+                    if pad {
+                        "B   Назад"
+                    } else {
+                        "Esc   Назад"
+                    },
+                    610.,
+                    498.,
+                    380.,
+                    72.,
+                    27.,
+                    4,
+                    WHITE,
+                    1,
+                );
+            }
             Some(Modal::Pick(p)) => self.picker(c, p, pad),
             Some(Modal::Ask { change, yes }) => {
                 let (title, detail, ok) = match change {
@@ -222,6 +258,11 @@ impl Controls {
                     Change::Wifi(name, false) => {
                         ("Отключиться от сети?", name.clone(), "Отключиться")
                     }
+                    Change::Nearby(n) => (
+                        "Подключиться без шифрования?",
+                        format!("Открытая сеть   ·   {}", n.name),
+                        "Подключиться",
+                    ),
                     Change::Power(i, v) => {
                         let label = ["Выключать экран", "Переходить в сон", "Закрытие крышки"][*i];
                         (
@@ -250,39 +291,90 @@ impl Controls {
         c.fill(375., 137., 850., 644., 0xff303135);
         c.outline(375., 137., 850., 644., 0., 1., 0x60ffffff);
         c.label(&p.title, 414., 153., 665., 79., 37., 6, WHITE, 0);
+        if p.nearby() {
+            c.icon('\u{e72c}', 1082., 192., 24., LIGHT);
+        }
         c.icon('\u{e711}', 1163., 192., 22., LIGHT);
         for (i, option) in p.choices.iter().enumerate().skip(p.first()).take(VISIBLE) {
             let y = OPTIONS + (i - p.first()) as f32 * LINE;
             let selected = match &option.change {
                 Change::Power(i, n) => self.power_value(*i) == Some(*n),
                 Change::Wifi(s, _) => self.net.connected.as_ref() == Some(s),
+                Change::Nearby(n) => self.connected_to(n),
                 Change::Screen(m) => self.screen.as_ref().is_some_and(|d| d.current == *m),
             };
             picked(c, 418., y, 764., 60., p.index == i, false);
-            c.label(&option.title, 437., y, 655., 60., 26., 6, WHITE, 0);
+            if let Change::Nearby(network) = &option.change {
+                let strength = network.signal.min(100);
+                for bar in 0..4 {
+                    let height = 9. + bar as f32 * 7.;
+                    let color = if bar * 25 < strength { SKY } else { 0x40ffffff };
+                    c.fill(440. + bar as f32 * 10., y + 45. - height, 7., height, color);
+                }
+                let kind = network.protection.label();
+                let status = if selected {
+                    "Подключено"
+                } else if network.saved.is_some() {
+                    "Сохранена"
+                } else {
+                    ""
+                };
+                let title = if status.is_empty() {
+                    kind.to_owned()
+                } else {
+                    format!("{kind}   ·   {status}")
+                };
+                c.label(&option.title, 495., y - 1., 518., 35., 24., 4, WHITE, 0);
+                c.label(&title, 495., y + 30., 518., 28., 19., 6, LIGHT, 0);
+                c.label(
+                    &format!("{strength} %"),
+                    1015.,
+                    y,
+                    102.,
+                    60.,
+                    22.,
+                    6,
+                    LIGHT,
+                    2,
+                );
+                if !selected && matches!(network.protection, Security::Wpa2 | Security::Wpa3) {
+                    c.icon('\u{e72e}', 1142., y + 30., 21., LIGHT);
+                }
+            } else {
+                c.label(&option.title, 437., y, 655., 60., 26., 6, WHITE, 0);
+            }
             if selected {
                 c.icon('\u{e73e}', 1142., y + 30., 23., SKY);
             }
         }
-        c.label(
-            if pad {
-                "A   Выбрать        B   Назад"
+        let hints = if let Change::Nearby(n) = &p.choices[p.index].change {
+            let message = if self.connected_to(n) {
+                "Устройство уже подключено к этой сети."
+            } else if n.saved.is_some() {
+                "Будет использован сохранённый профиль Wi-Fi."
             } else {
-                "Enter   Выбрать        Esc   Назад"
-            },
-            414.,
-            695.,
-            594.,
-            58.,
-            22.,
-            6,
-            DIM,
-            0,
-        );
+                match n.protection {
+                    Security::Unsupported => "Для этого типа сети подключение в Orbit недоступно.",
+                    Security::Open => "Открытая сеть без шифрования. Пароль не нужен.",
+                    _ => "Выбери сеть, чтобы ввести пароль.",
+                }
+            };
+            c.label(message, 414., 675., 770., 34., 21., 6, SKY, 0);
+            if pad {
+                "A   Выбрать       X   Обновить       B   Назад"
+            } else {
+                "Enter   Выбрать       F5   Обновить       Esc   Назад"
+            }
+        } else if pad {
+            "A   Выбрать        B   Назад"
+        } else {
+            "Enter   Выбрать        Esc   Назад"
+        };
+        c.label(hints, 414., 709., 594., 58., 22., 6, DIM, 0);
         c.label(
             &format!("{}  /  {n}", p.index + 1),
             1001.,
-            695.,
+            709.,
             183.,
             58.,
             22.,
@@ -317,9 +409,19 @@ impl Controls {
     pub fn click(&mut self, x: f32, y: f32) -> bool {
         if let Some(m) = &mut self.modal {
             match m {
+                Modal::Scanning(_) => {
+                    if (610. ..990.).contains(&x) && (498. ..570.).contains(&y) {
+                        self.modal_input(27);
+                    }
+                }
                 Modal::Pick(p) => {
                     if (1120. ..1210.).contains(&x) && (149. ..232.).contains(&y) {
                         self.modal = None;
+                    } else if p.nearby()
+                        && (1040. ..1120.).contains(&x)
+                        && (149. ..232.).contains(&y)
+                    {
+                        self.modal_input(116);
                     } else if (418. ..1182.).contains(&x)
                         && (OPTIONS..OPTIONS + LINE * VISIBLE as f32).contains(&y)
                     {
