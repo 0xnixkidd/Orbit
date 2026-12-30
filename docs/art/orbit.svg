@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="352" viewBox="0 0 1280 352" role="img" aria-labelledby="title">
+  <title id="title">Orbit — игры и медиа на большом экране</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2=".2">
+      <stop stop-color="#061124"/><stop offset=".55" stop-color="#0a1835"/><stop offset="1" stop-color="#17255a"/>
+    </linearGradient>
+    <radialGradient id="mist">
+      <stop stop-color="#1962e7" stop-opacity=".86"/><stop offset=".57" stop-color="#0250c6" stop-opacity=".39"/><stop offset="1" stop-color="#133278" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sea" cx=".3" cy=".1" r=".95">
+      <stop stop-color="#edffff"/><stop offset=".26" stop-color="#73edff"/><stop offset=".53" stop-color="#1dbeff"/><stop offset=".79" stop-color="#286afc"/><stop offset="1" stop-color="#3d3ddf"/>
+    </radialGradient>
+    <linearGradient id="ring">
+      <stop stop-color="#1aaaff"/><stop offset=".27" stop-color="#8cefff"/><stop offset=".58" stop-color="#fff"/><stop offset="1" stop-color="#70dffa"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1280" height="352" rx="25"/></clipPath>
+    <clipPath id="planet"><circle r="116"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+  <rect width="1280" height="352" fill="url(#sky)"/>
+  <ellipse cx="977" cy="185" rx="460" ry="368" fill="url(#mist)"/>
+  <g fill="#ace6ff">
+    <circle cx="1015" cy="261" r="1.8" opacity="0.35"/>
+    <circle cx="1104" cy="330" r="1.4" opacity="0.35"/>
+    <circle cx="935" cy="29" r="0.7" opacity="0.75"/>
+    <circle cx="918" cy="216" r="1.4" opacity="0.55"/>
+    <circle cx="339" cy="14" r="1.8" opacity="0.75"/>
+    <circle cx="1053" cy="253" r="0.7" opacity="0.35"/>
+    <circle cx="913" cy="107" r="1.8" opacity="0.35"/>
+    <circle cx="1115" cy="102" r="1.4" opacity="0.35"/>
+    <circle cx="840" cy="238" r="1.8" opacity="0.55"/>
+    <circle cx="1243" cy="107" r="1" opacity="0.55"/>
+    <circle cx="1234" cy="140" r="1.4" opacity="0.75"/>
+    <circle cx="1263" cy="295" r="1.8" opacity="0.35"/>
+    <circle cx="180" cy="14" r="1" opacity="0.75"/>
+    <circle cx="723" cy="29" r="0.7" opacity="0.75"/>
+    <circle cx="980" cy="278" r="1" opacity="0.35"/>
+    <circle cx="20" cy="330" r="1.4" opacity="0.55"/>
+    <circle cx="724" cy="162" r="0.7" opacity="0.35"/>
+    <circle cx="1133" cy="261" r="1" opacity="0.55"/>
+    <circle cx="810" cy="187" r="1.8" opacity="0.35"/>
+    <circle cx="78" cy="14" r="0.7" opacity="0.55"/>
+    <circle cx="1238" cy="34" r="1.4" opacity="0.35"/>
+    <circle cx="753" cy="22" r="1" opacity="0.35"/>
+    <circle cx="1038" cy="305" r="1.8" opacity="0.75"/>
+    <circle cx="1123" cy="209" r="1.4" opacity="0.75"/>
+    <circle cx="809" cy="102" r="1.8" opacity="0.35"/>
+    <circle cx="1188" cy="256" r="1.8" opacity="0.55"/>
+    <circle cx="1064" cy="121" r="0.7" opacity="0.75"/>
+    <circle cx="978" cy="108" r="1" opacity="0.35"/>
+    <circle cx="930" cy="217" r="1.4" opacity="0.55"/>
+    <circle cx="920" cy="129" r="1.8" opacity="0.75"/>
+    <circle cx="948" cy="163" r="0.7" opacity="0.35"/>
+    <circle cx="1014" cy="319" r="1" opacity="0.55"/>
+    <circle cx="1118" cy="278" r="1.4" opacity="0.75"/>
+    <circle cx="1260" cy="40" r="1.8" opacity="0.35"/>
+    <circle cx="953" cy="308" r="1.8" opacity="0.55"/>
+    <circle cx="808" cy="195" r="1.4" opacity="0.55"/>
+    <circle cx="1254" cy="295" r="1.8" opacity="0.75"/>
+    <circle cx="1005" cy="223" r="1" opacity="0.55"/>
+    <circle cx="908" cy="320" r="1.8" opacity="0.35"/>
+    <circle cx="963" cy="267" r="1" opacity="0.75"/>
+    <circle cx="1170" cy="64" r="1.8" opacity="0.55"/>
+    <circle cx="703" cy="305" r="0.7" opacity="0.75"/>
+    <circle cx="274" cy="30" r="1" opacity="0.35"/>
+    <circle cx="1138" cy="196" r="1.4" opacity="0.55"/>
+    <circle cx="785" cy="165" r="1.8" opacity="0.75"/>
+    <circle cx="1209" cy="166" r="1.4" opacity="0.75"/>
+    <circle cx="1008" cy="304" r="1.8" opacity="0.35"/>
+    <circle cx="845" cy="245" r="0.7" opacity="0.55"/>
+  </g>
+  <g transform="translate(979 176) rotate(-24)">
+    <g fill="none" stroke="#76ccff">
+      <ellipse rx="610" ry="157" opacity=".25"/>
+      <ellipse rx="535" ry="143" opacity=".16"/>
+      <ellipse rx="401" ry="111" opacity=".43"/>
+      <ellipse rx="352" ry="91" opacity=".22"/>
+      <ellipse rx="315" ry="82" opacity=".12"/>
+      <ellipse rx="276" ry="75" opacity=".6"/>
+    </g>
+    <g fill="#aff7ff">
+      <circle cx="-270" cy="-82" r="6"/>
+      <circle cx="255" cy="29" r="5"/>
+      <circle cx="-327" cy="-132" r="4"/>
+    </g>
+    <path d="M-223 0A223 57 0 0 1 223 0" fill="none" stroke="#45c9ff" stroke-width="15"/>
+    <circle r="116" fill="url(#sea)"/>
+    <path d="M-223 0A223 57 0 0 0 223 0" clip-path="url(#planet)" fill="none" stroke="#0c2360" stroke-width="36"/>
+    <path d="M-223 0A223 57 0 0 0 223 0" fill="none" stroke="url(#ring)" stroke-width="15" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(74 70)">
+    <g fill="#91ddff">
+      <rect x="1" y="-2" width="10" height="10" rx="2"/>
+      <rect x="15" y="-2" width="10" height="10" rx="2"/>
+      <rect x="1" y="12" width="10" height="10" rx="2"/>
+      <rect x="15" y="12" width="10" height="10" rx="2"/>
+    </g>
+    <text x="43" y="17" font-family="Segoe UI, Arial, sans-serif" font-size="19" font-weight="600" letter-spacing="4" fill="#a7dffb">WINDOWS  x64</text>
+    <g transform="translate(5 61)" stroke="#f6fcff" stroke-width="12" fill="none">
+      <circle cx="46" cy="45" r="46"/>
+      <path d="M137 96V0H176a27 27 0 0 1 0 54H137m38 0 32 42"/>
+      <path d="M256 0h37a22.5 22.5 0 0 1 0 45h-37Zm0 45h42a23 23 0 0 1 0 46h-42Z"/>
+      <path d="M374 -6V97M423 0H509M466 0V97"/>
+    </g>
+    <text x="0" y="211" font-family="Segoe UI,Arial,sans-serif" font-size="32" fill="#daeafe">Игры и медиа на большом экране</text>
+  </g>
+  </g>
+</svg>
