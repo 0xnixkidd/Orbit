@@ -113,6 +113,17 @@ fn real_youtube_home() {
         })()"#,
     );
 }
+#[test]
+#[ignore = "Opens the public itch.io catalogue in a separate test profile, no game downloads"]
+fn real_game_catalogue() {
+    let d = crate::downloads::Downloads::default();
+    runtime_check(
+        Page::Internet("https://itch.io/games/platform-windows".into(), d.sink()),
+        "OrbitTestStore",
+        r#"location.hostname==='itch.io' && document.links.length>1 && document.readyState==='complete'"#,
+    );
+    assert!(!d.busy());
+}
 fn finish(c: &mut Controller) {
     for _ in 0..45 {
         c.app.tick(0.016);
@@ -183,7 +194,7 @@ fn uninstall_is_explicit_and_data_is_opt_in() {
     };
     c.app.installed = true;
     c.app.open(Panel::Settings);
-    assert_eq!(c.app.activate(Target::Choice(7)), Action::None);
+    assert_eq!(c.app.activate(Target::Choice(8)), Action::None);
     assert_eq!(c.app.panel, Panel::Uninstall);
     assert_eq!(c.app.focus, Target::Choice(0));
     assert!(!c.app.erase);
@@ -204,10 +215,10 @@ fn uninstall_is_explicit_and_data_is_opt_in() {
     assert!(!c.app.erase);
     c.key(13, false);
     assert_eq!(c.app.panel, Panel::Settings);
-    assert_eq!(c.app.focus, Target::Choice(7));
+    assert_eq!(c.app.focus, Target::Choice(8));
     shot(&mut c, "installed-settings");
     c.app.installed = false;
-    c.app.activate(Target::Choice(7));
+    c.app.activate(Target::Choice(8));
     assert_eq!(c.app.focus, Target::Choice(0));
     c.key(40, false);
     shot(&mut c, "portable-reset");
@@ -266,6 +277,8 @@ fn list_wrap_and_motion() {
     assert_eq!(c.key(13, false), Action::Motion);
     c.key(40, false);
     assert_eq!(c.key(13, false), Action::System);
+    c.key(40, false);
+    assert_eq!(c.key(13, false), Action::Bluetooth);
     c.key(40, false);
     assert_eq!(c.key(13, false), Action::Updates);
     c.app.motion = false;
@@ -402,4 +415,93 @@ fn mouse_selects_before_launch_and_returns_to_previous() {
     finish(&mut c);
     assert_eq!(c.app.focus, Target::Tile(2));
     assert!(!c.app.tick(0.1));
+}
+
+#[test]
+fn browser_does_not_mix_address_and_youtube() {
+    let _e = Engine::init();
+    let mut ctl = Controller::new();
+    ctl.key(39, false);
+    ctl.key(39, false);
+    let action = ctl.key(13, false);
+    assert_eq!(action, Action::Do(Card::Web));
+    assert!(!ctl.execute(0, action));
+    assert!(ctl.viewer.as_ref().unwrap().desk.home);
+    ctl.key(13, false);
+    assert!(ctl.keyboard_events(0));
+    assert!(matches!(
+        &ctl.keyboard.as_ref().unwrap().entry,
+        Entry::Address(_)
+    ));
+    for unit in "file:///games/".encode_utf16() {
+        ctl.text(unit as usize);
+    }
+    ctl.key(13, false);
+    assert!(!ctl.keyboard_events(0));
+    ctl.key(27, false);
+    assert!(ctl.keyboard_events(0));
+    ctl.key(117, false);
+    assert!(ctl.viewer.as_ref().unwrap().desk.show_downloads);
+    ctl.key(27, false);
+    assert!(ctl.viewer.as_ref().unwrap().close);
+}
+
+#[test]
+#[ignore = "Hidden WebView2 with an in-memory website and empty ZIP, no file launch"]
+fn real_web_download() {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW as dispatch, PeekMessageW, TranslateMessage as translate, MSG, PM_REMOVE,
+    };
+    unsafe {
+        assert!(CoInitializeEx(0, 2) >= 0);
+        let _engine = Engine::init();
+        let canvas = Canvas::new();
+        let hwnd = create(&w("OrbitWebDownloadTest"), &canvas);
+        assert_ne!(hwnd, 0);
+        let mut d = crate::downloads::Downloads::default();
+        let mut v = Viewer::open(
+            hwnd,
+            Page::Internet("https://orbit.invalid/".into(), d.sink()),
+        );
+        let start = Instant::now();
+        let mut msg = MSG::default();
+        let mut clicked = false;
+        let mut consent = false;
+        while start.elapsed() < Duration::from_secs(18) {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = translate(&msg);
+                dispatch(&msg);
+            }
+            if v.tick() {
+                v.layout(1280, 720, false);
+            }
+            if !clicked && v.desk.address == "https://orbit.invalid/" {
+                clicked = v.pointer(0, 0x1000, 0.04);
+            }
+            d.tick();
+            if d.prompt() && !consent {
+                assert!(d.busy() && !d.complete());
+                v.cover(true);
+                d.key(39);
+                d.key(13);
+                consent = true;
+            }
+            if d.complete() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let status = d.diagnostic();
+        let success = d.complete() && consent && clicked;
+        let fail = v.failure().map(str::to_owned);
+        drop(d);
+        drop(v);
+        DestroyWindow(hwnd);
+        SCREEN.set(null());
+        CoUninitialize();
+        assert!(
+            success,
+            "Selected = {clicked}, consent = {consent}, {status}, web = {fail:?}"
+        );
+    }
 }

@@ -6,6 +6,8 @@ fn tile_color(card: Card) -> (u32, u32) {
         Library => (0xff288bf3, 0xff104bba),
         YouTube => (0xffff2535, 0xffd60619),
         Steam => (0xff1d81af, 0xff0a1934),
+        Web => (0xff12bfea, 0xff164dd5),
+        Downloads => (0xff47bc86, 0xff046952),
         Video => (0xffae6aff, 0xff563bd1),
         Music => (0xff20c2b8, 0xff017970),
         Search => (0xffffa354, 0xffe3433c),
@@ -78,6 +80,39 @@ fn draw_icon(c: &Canvas, card: Card, x: f32, y: f32, s: f32) {
             c.disc(bx, by, 0.234 * r, w);
             c.line(x - r - 0.008 * r, y + 0.046 * r, bx, by, 0.312 * r, ink);
             c.disc(bx, by, 0.156 * r, ink);
+        }
+        Web => {
+            let r = s * 0.242;
+            let pen = r * 0.112;
+            c.ring(x, y, r, pen, w);
+            // The meridians share the same outline at both poles. Draw each as
+            // one tapered strip so the curves stay smooth at television scale.
+            for dir in [-1., 1.] {
+                let arc = |i: i32, edge: f32| {
+                    let t = i as f32 / 12.;
+                    (x + dir * (0.476 * r * (1. - t * t) + edge), y + t * r)
+                };
+                let points: Vec<_> = (-12..=12)
+                    .map(|i| arc(i, pen * 0.5))
+                    .chain((-12..=12).rev().map(|i| arc(i, -pen * 0.5)))
+                    .collect();
+                c.poly(&points, w);
+                let at = y + dir * r * 0.33;
+                c.line(x - r * 0.94, at, x + r * 0.94, at, pen, w);
+            }
+        }
+        Downloads => {
+            let r = s * 0.226;
+            let pen = r * 0.152;
+            let tip = y + 0.38 * r;
+            let base = y + 0.93 * r;
+            c.stroke(x, y - r, x, tip, pen, w);
+            c.stroke(x - r, base, x + r, base, pen, w);
+            for dir in [-1., 1.] {
+                c.stroke(x, tip, x + dir * r * 0.57, tip - r * 0.56, pen, w);
+                let side = x + dir * r;
+                c.stroke(side, base, side, base - r * 0.49, pen, w);
+            }
         }
         Library => {
             let a = s * 0.236;

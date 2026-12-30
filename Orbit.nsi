@@ -8,7 +8,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 !include "x64.nsh"
 
-!define PRODUCT_VERSION "0.4.0"
+!define PRODUCT_VERSION "0.5.0"
 !define INSTALL_PATH "$LOCALAPPDATA\Programs\OrbitTV"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OrbitTV"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
@@ -28,7 +28,7 @@ ShowUninstDetails nevershow
 !define MUI_WELCOMEPAGE_TITLE "Добро пожаловать в Orbit"
 !define MUI_WELCOMEPAGE_TEXT "Orbit объединяет игры, фильмы и музыку в меню для телевизора.$\r$\n$\r$\nПрограмма установится только для вашей учётной записи Windows. Права администратора не нужны.$\r$\n$\r$\nНа следующем шаге вы сможете настроить автозапуск и ярлык на рабочем столе."
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_COMPONENTSPAGE_TEXT_TOP "Для YouTube и плеера нужен WebView2. Если он отсутствует, установщик предложит загрузить его с сайта Microsoft."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Для браузера, YouTube и плеера нужен WebView2. Если он отсутствует, установщик предложит загрузить его с сайта Microsoft."
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "Orbit готов к запуску"
@@ -47,14 +47,14 @@ ShowUninstDetails nevershow
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "Russian"
 
-VIProductVersion "0.4.0.0"
-VIFileVersion "0.4.0.0"
+VIProductVersion "0.5.0.0"
+VIFileVersion "0.5.0.0"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "ProductName" "Orbit"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "CompanyName" "Orbit"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "LegalCopyright" "© Orbit"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileDescription" "Установка Orbit для Windows x64"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileVersion" "0.4.0.0"
+VIAddVersionKey /LANG=${LANG_RUSSIAN} "FileVersion" "0.5.0.0"
 VIAddVersionKey /LANG=${LANG_RUSSIAN} "OriginalFilename" "Orbit-Setup-x64.exe"
 
 ; Recheck after the wizard pages in case Orbit was opened in the meantime.
@@ -96,7 +96,7 @@ Section "Orbit и ярлык в меню «Пуск»" SEC_MAIN
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
-Section "WebView2 для YouTube и плеера (интернет)" SEC_WEB
+Section "WebView2 для браузера, YouTube и плеера" SEC_WEB
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "assets\MicrosoftEdgeWebview2Setup.exe"
@@ -234,5 +234,5 @@ SectionEnd
 
 !insertmacro MUI_UNFUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${UNSEC_APP} "Удалить приложение, ярлыки и его собственную команду автозапуска."
-  !insertmacro MUI_DESCRIPTION_TEXT ${UNSEC_DATA} "Удалить настройки, список игр, локальные файлы профиля YouTube и кеш плеера для всех копий Orbit этой учётной записи."
+  !insertmacro MUI_DESCRIPTION_TEXT ${UNSEC_DATA} "Удалить настройки, список игр, профили браузера и YouTube, историю загрузок и кеш плеера. Скачанные файлы останутся на диске."
 !insertmacro MUI_UNFUNCTION_DESCRIPTION_END

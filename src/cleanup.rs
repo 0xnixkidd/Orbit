@@ -23,8 +23,8 @@ extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
 }
 
-const FILES: [&str; 3] = ["games.txt", "motion.txt", "player.html"];
-const PROFILES: [&str; 2] = ["Web", "Player"];
+const FILES: [&str; 4] = ["games.txt", "motion.txt", "player.html", "downloads.txt"];
+const PROFILES: [&str; 3] = ["Web", "Player", "Internet"];
 
 fn unexpected() -> io::Error {
     ErrorKind::InvalidData.into()
@@ -86,7 +86,7 @@ fn remove_if_empty(dir: File, path: &Path) -> io::Result<()> {
     }
 }
 
-// Only the two EBWebView subtrees can be walked recursively. Keep the handles of
+// Only the EBWebView subtrees can be walked recursively. Keep the handles of
 // every ancestor open, reject reparse points inside the cache, and use a stack
 // instead of recursive calls for deep Chromium profile paths.
 fn remove_profile(dir: &Path) -> io::Result<()> {

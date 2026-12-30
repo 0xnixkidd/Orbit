@@ -32,6 +32,8 @@ pub enum Card {
     Library,
     YouTube,
     Steam,
+    Web,
+    Downloads,
     Video,
     Music,
     Add,
@@ -64,8 +66,10 @@ pub enum Action {
     Uninstall { erase: bool },
     Fullscreen,
     Do(Card),
+    Site(&'static str),
     Auto,
     System,
+    Bluetooth,
     Forget,
     OpenSearch,
     Updates,
@@ -87,6 +91,10 @@ enum Quick {
     Detach,
     Keys,
     Media,
+    SteamStore,
+    Itch,
+    Gog,
+    Browse,
 }
 impl Quick {
     fn spec(self) -> (char, &'static str) {
@@ -103,6 +111,10 @@ impl Quick {
             Self::Detach => ('\u{e74d}', "Убрать из списка"),
             Self::Keys => ('\u{e765}', "Управление"),
             Self::Media => ('\u{e768}', "Мультимедиа"),
+            Self::SteamStore => ('\u{e7fc}', "Магазин Steam"),
+            Self::Itch => ('\u{e719}', "itch.io"),
+            Self::Gog => ('\u{e719}', "GOG"),
+            Self::Browse => ('\u{e774}', "Браузер"),
         }
     }
 }
@@ -339,7 +351,7 @@ impl Menu {
     }
     pub fn cards(&self) -> Vec<Card> {
         match self.page {
-            0 => [Library, YouTube, Steam]
+            0 => [Library, YouTube, Steam, Web, Downloads]
                 .into_iter()
                 .chain((0..self.games.len().min(5)).map(Game))
                 .chain([Video, Music, Search, Add])
@@ -348,7 +360,7 @@ impl Menu {
                 .map(Game)
                 .chain([Add, Steam, Scan])
                 .collect(),
-            _ => vec![YouTube, Video, Music, Search],
+            _ => vec![YouTube, Video, Music, Search, Web, Downloads],
         }
     }
     pub fn current(&self) -> Card {
@@ -363,6 +375,16 @@ impl Menu {
             ),
             YouTube => ("YouTube", "Запуск", "Видео и прямые трансляции"),
             Steam => ("Steam", "Запуск", "Режим Big Picture"),
+            Web => (
+                "Браузер",
+                "Открыть",
+                "Введи адрес сайта или найди игру в интернете",
+            ),
+            Downloads => (
+                "Загрузки",
+                "Открыть",
+                "Ход загрузки, скачанные игры и установщики",
+            ),
             Video => ("Видео", "Открыть", "Фильмы и видео на компьютере"),
             Music => ("Музыка", "Открыть", "Аудиофайлы на компьютере"),
             Search => (
@@ -396,6 +418,8 @@ impl Menu {
         match self.current() {
             YouTube | Search => [Find, Subs, History],
             Steam => [All, New, Refresh],
+            Web => [SteamStore, Itch, Gog],
+            Downloads => [New, All, Browse],
             Video => [Tracks, Find, Media],
             Music => [Videos, Find, Media],
             Library => [New, Big, Refresh],
@@ -445,7 +469,7 @@ impl Menu {
     }
     fn count(&self) -> usize {
         match self.panel {
-            Panel::Settings => 9,
+            Panel::Settings => 10,
             Panel::Uninstall if self.installed => 3,
             Panel::Uninstall => 2,
             Panel::Remove | Panel::Exit => 2,
@@ -513,18 +537,19 @@ impl Menu {
                 (Panel::Settings, 1) => return Action::Fullscreen,
                 (Panel::Settings, 2) => return Action::Motion,
                 (Panel::Settings, 3) => return Action::System,
-                (Panel::Settings, 4) => return Action::Updates,
-                (Panel::Settings, 5) => {
+                (Panel::Settings, 4) => return Action::Bluetooth,
+                (Panel::Settings, 5) => return Action::Updates,
+                (Panel::Settings, 6) => {
                     self.close();
                     self.goto(1);
                     return Action::Do(Scan);
                 }
-                (Panel::Settings, 6) => self.open(Panel::Help),
-                (Panel::Settings, 7) => self.open(Panel::Uninstall),
-                (Panel::Settings, 8) => self.open(Panel::Exit),
+                (Panel::Settings, 7) => self.open(Panel::Help),
+                (Panel::Settings, 8) => self.open(Panel::Uninstall),
+                (Panel::Settings, 9) => self.open(Panel::Exit),
                 (Panel::Uninstall, 0) => {
                     self.open(Panel::Settings);
-                    self.focus = Choice(7);
+                    self.focus = Choice(8);
                 }
                 (Panel::Uninstall, 1) if self.installed => {
                     self.erase = !self.erase;
@@ -562,6 +587,9 @@ impl Menu {
                 self::Quick::Find => return Action::OpenSearch,
                 self::Quick::Subs => return Action::Subscriptions,
                 self::Quick::History => return Action::History,
+                self::Quick::SteamStore => return Action::Site("https://store.steampowered.com/"),
+                self::Quick::Itch => return Action::Site("https://itch.io/games/platform-windows"),
+                self::Quick::Gog => return Action::Site("https://www.gog.com/"),
                 self::Quick::All => self.goto(1),
                 self::Quick::Media => self.goto(2),
                 self::Quick::Keys => self.open(Panel::Help),
@@ -571,6 +599,7 @@ impl Menu {
                         self::Quick::New => Add,
                         self::Quick::Refresh => Scan,
                         self::Quick::Big => Steam,
+                        self::Quick::Browse => Web,
                         self::Quick::Videos => Video,
                         _ => Music,
                     })
@@ -645,19 +674,32 @@ impl Menu {
             },
         )
     }
-    fn row_y(&self, i: usize) -> f32 {
-        450. + self.box_size().1 * 0.5 - 42. - (self.count() - i) as f32 * 73.
+    fn dialog_slide(&self) -> f32 {
+        28. * (1. - fade(self.mov.sheet))
+    }
+    fn dialog_row(&self, i: usize) -> Rect {
+        let pitch = if self.panel == Panel::Settings {
+            67.
+        } else {
+            73.
+        };
+        Rect {
+            x: 450.,
+            y: 450. + self.box_size().1 * 0.5 - 42. - (self.count() - i) as f32 * pitch
+                + self.dialog_slide(),
+            w: 700.,
+            h: pitch - 11.,
+        }
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<Target> {
         use Target::*;
         if self.panel != Panel::Home {
-            let top = 450. - self.box_size().1 * 0.5;
+            let top = 450. - self.box_size().1 * 0.5 + self.dialog_slide();
             if (1122.0..1189.).contains(&x) && (top + 8.0..top + 77.).contains(&y) {
                 return Some(Close);
             }
             for i in 0..self.count() {
-                if (450.0..1150.).contains(&x) && (self.row_y(i)..self.row_y(i) + 64.).contains(&y)
-                {
+                if self.dialog_row(i).has(x, y) {
                     return Some(Choice(i));
                 }
             }

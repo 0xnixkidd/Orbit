@@ -139,7 +139,12 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
+thread_local! { static SCROLL:Cell<i32>=const{Cell::new(0)}; }
+pub fn browser_scroll() -> i32 {
+    SCROLL.get()
+}
 pub fn pad() -> Option<u16> {
+    SCROLL.set(0);
     // Empty XInput slots can be expensive to poll. Look for new controllers twice a second.
     thread_local! {
         static SLOT: Cell<(u32, Option<Instant>)> = const { Cell::new((0, None)) };
@@ -158,6 +163,7 @@ pub fn pad() -> Option<u16> {
             slot.set((index, None));
             let mut mask = state.buttons;
             const LIMIT: i16 = 16_000;
+            SCROLL.set(i32::from(state.ry < -LIMIT) - i32::from(state.ry > LIMIT));
             if state.ly > LIMIT {
                 mask |= 0x0001;
             }

@@ -5,7 +5,7 @@ impl Menu {
         if a <= 0.01 {
             return;
         }
-        let slide = 28. * (1. - a);
+        let slide = self.dialog_slide();
         let top = 450. - h * 0.5 + slide;
         let x = 400.;
         c.fill(0., 0., 1600., 900., alpha(0xa0000000, a));
@@ -65,15 +65,15 @@ impl Menu {
                 let lines = if self.installed {
                     [
                         "Программа, её ярлыки и автозапуск будут удалены.",
-                        "Игры, видео и музыка останутся на диске.",
-                        "Данные Orbit — настройки, список игр и сеанс YouTube.",
+                        "Игры, загрузки, видео и музыка останутся на диске.",
+                        "Данные включают настройки, список игр и веб-профили.",
                         "Если Orbit заменяет Проводник, сначала верни его.",
                     ]
                 } else {
                     [
-                        "Настройки, список игр и сеанс YouTube будут удалены",
-                        "для всех копий Orbit в этой учётной записи.",
-                        "Игры, видео и музыка останутся на диске.",
+                        "Настройки, список игр и профили браузера и YouTube",
+                        "будут удалены для всех копий Orbit в этой учётной записи.",
+                        "Игры, загрузки, видео и музыка останутся на диске.",
                         "После выхода можно удалить сам файл Orbit.exe.",
                     ]
                 };
@@ -108,13 +108,15 @@ impl Menu {
             ),
         }
         for i in 0..self.count() {
-            let y = self.row_y(i) + slide;
+            let Rect { x, y, w, h } = self.dialog_row(i);
+            let center_y = y + h * 0.5;
             let label = match self.panel {
                 Panel::Settings => [
                     "Автозапуск при входе",
                     "Полный экран",
                     "Анимации меню",
                     "Системные настройки",
+                    "Bluetooth",
                     "Центр обновления Windows",
                     "Обновить список игр",
                     "Управление",
@@ -134,16 +136,16 @@ impl Menu {
                 _ => "Назад",
             };
             let on = self.focus == Target::Choice(i);
-            c.fill(450., y, 700., 62., if on { 0xff515459 } else { 0x09ffffff });
+            c.fill(x, y, w, h, if on { 0xff515459 } else { 0x09ffffff });
             if on {
-                c.outline(447., y - 3., 706., 68., 0., 2., WHITE);
+                c.outline(x - 3., y - 3., w + 6., h + 6., 0., 2., WHITE);
             }
             c.label(
                 label,
-                466.,
+                x + 16.,
                 y - 1.,
                 564.,
-                63.,
+                h + 1.,
                 25.,
                 if on { 0 } else { 6 },
                 WHITE,
@@ -157,13 +159,13 @@ impl Menu {
                 } else {
                     [self.autorun, self.fullscreen, self.motion][i]
                 };
-                c.outline(1082., y + 18., 26., 26., 0., 2., WHITE);
+                c.outline(1082., center_y - 13., 26., 26., 0., 2., WHITE);
                 if v {
-                    c.stroke(1087., y + 30., 1094., y + 37., 3., WHITE);
-                    c.stroke(1094., y + 37., 1110., y + 16., 3., WHITE)
+                    c.stroke(1087., center_y - 1., 1094., center_y + 6., 3., WHITE);
+                    c.stroke(1094., center_y + 6., 1110., center_y - 15., 3., WHITE)
                 }
             } else {
-                c.icon('\u{e76c}', 1098., y + 31., 18., TEXT);
+                c.icon('\u{e76c}', 1098., center_y, 18., TEXT);
             }
         }
         if a < 1. {

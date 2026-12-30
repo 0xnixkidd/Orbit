@@ -41,6 +41,7 @@ impl Drop for Secret {
 }
 pub enum Entry {
     Search(String),
+    Address(String),
     Wifi {
         target: Nearby,
         password: Secret,
@@ -94,6 +95,9 @@ impl Keyboard {
     pub fn search() -> Self {
         Self::new(Entry::Search(String::new()))
     }
+    pub fn address() -> Self {
+        Self::new(Entry::Address(String::new()))
+    }
     pub fn wifi(target: Nearby) -> Self {
         Self::new(Entry::Wifi {
             target,
@@ -137,13 +141,14 @@ impl Keyboard {
     }
     fn length(&self) -> usize {
         match &self.entry {
-            Entry::Search(s) => s.chars().count(),
+            Entry::Search(s) | Entry::Address(s) => s.chars().count(),
             Entry::Wifi { password, .. } => password.len,
         }
     }
     fn cap(&self) -> usize {
         match &self.entry {
             Entry::Search(_) => 150,
+            Entry::Address(_) => 2048,
             Entry::Wifi { target, .. } => {
                 if target.protection == Security::Wpa2 {
                     64
@@ -163,7 +168,7 @@ impl Keyboard {
         }
         self.error.clear();
         match &mut self.entry {
-            Entry::Search(s) => {
+            Entry::Search(s) | Entry::Address(s) => {
                 let at = s
                     .char_indices()
                     .nth(self.cursor)
@@ -188,7 +193,7 @@ impl Keyboard {
         }
         self.cursor -= usize::from(back);
         match &mut self.entry {
-            Entry::Search(s) => {
+            Entry::Search(s) | Entry::Address(s) => {
                 if let Some((at, _)) = s.char_indices().nth(self.cursor) {
                     s.remove(at);
                 }
@@ -329,7 +334,7 @@ impl Keyboard {
             Right => self.cursor = (self.cursor + 1).min(self.length()),
             Clear => {
                 match &mut self.entry {
-                    Entry::Search(s) => s.clear(),
+                    Entry::Search(s) | Entry::Address(s) => s.clear(),
                     Entry::Wifi { password, .. } => password.erase(),
                 }
                 self.cursor = 0;
@@ -353,6 +358,12 @@ impl Keyboard {
                 self.upper = false;
             }
             Done => {
+                if let Entry::Address(s) = &self.entry {
+                    if let Err(message) = crate::web::destination(s) {
+                        self.error = message.into();
+                        return;
+                    }
+                }
                 if let Entry::Wifi {
                     target, password, ..
                 } = &self.entry

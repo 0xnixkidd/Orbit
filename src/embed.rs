@@ -1,6 +1,10 @@
 //! A single child WebView2 in the existing Orbit window. The STA message loop owns
 //! its lifetime. Callbacks queue work, including close, instead of re-entering it.
-use crate::gfx::Canvas;
+use crate::{
+    downloads::DownloadSink,
+    gfx::Canvas,
+    web::{self, Desk, Task},
+};
 use ::windows::{
     core::{Interface, Result as WinResult, BOOL, HSTRING, PCWSTR, PWSTR},
     Win32::Foundation::{HWND, RECT},
@@ -48,12 +52,14 @@ fn search_signal(source: &str, current: &str, json: &str) -> bool {
 #[derive(Clone)]
 pub enum Page {
     Site(String),
+    Internet(String, DownloadSink),
     Media(PathBuf, bool),
 }
 impl Page {
     fn title(&self) -> &'static str {
         match self {
             Self::Site(_) => "YouTube",
+            Self::Internet(..) => "Браузер",
             Self::Media(_, true) => "Музыка",
             Self::Media(_, false) => "Видео",
         }
@@ -64,6 +70,7 @@ impl Page {
     fn url(&self, dir: &Path) -> Option<String> {
         match self {
             Self::Site(url) => allowed_site(url).then(|| url.clone()),
+            Self::Internet(url, _) => web::allowed(url).then(|| url.clone()),
             Self::Media(p, music) => {
                 if !crate::discovery::media_allowed(p, *music) {
                     return None;
@@ -125,6 +132,7 @@ enum Event {
     Key(usize),
     Search,
     Navigate(String),
+    Address(String),
 }
 struct Child(ICoreWebView2Controller);
 impl Drop for Child {
@@ -156,6 +164,7 @@ pub struct Viewer {
     keyboard_active: bool,
     at_edge: Option<Instant>,
     pub close: bool,
+    pub desk: Desk,
 }
 impl Viewer {
     #[cfg(test)]
@@ -195,6 +204,7 @@ impl Viewer {
             keyboard_active: false,
             at_edge: None,
             close: false,
+            desk: Desk::default(),
             url: String::new(),
         }
     }
@@ -211,6 +221,10 @@ impl Viewer {
                 .join(format!("target/test-webview-{}", std::process::id())),
         );
         let mut this = Self::pending(hwnd, page);
+        if matches!(&this.page,Page::Internet(u,_) if u.is_empty()) {
+            this.desk.home = true;
+            return this;
+        }
         let Some(dir) = dir.filter(|d| std::fs::create_dir_all(d).is_ok()) else {
             this.error = Some("Не удалось открыть папку настроек Orbit.");
             return this;
@@ -220,7 +234,13 @@ impl Viewer {
             return this;
         };
         this.url = url;
-        let profile = dir.join(if this.page.online() { "Web" } else { "Player" });
+        let profile = dir.join(if this.is_browser() {
+            "Internet"
+        } else if this.page.online() {
+            "Web"
+        } else {
+            "Player"
+        });
         if unsafe { this.start(hwnd, &profile) }.is_err() {
             this.error = Some(RUNTIME);
         }
@@ -262,7 +282,7 @@ impl Viewer {
         if self.page.online() {
             // HTTP/1.1 reduced, but did not eliminate, network aborts on this connection.
             opts.set_additional_browser_arguments("--disable-quic --disable-http2".into());
-        } else {
+        } else if !self.is_browser() {
             opts.set_additional_browser_arguments(
                 "--autoplay-policy=no-user-gesture-required".into(),
             );
@@ -298,6 +318,7 @@ impl Viewer {
         prefs.SetIsZoomControlEnabled(false)?;
         prefs.SetIsBuiltInErrorPageEnabled(false)?;
         let site = self.page.online();
+        let internet = self.is_browser();
         prefs.SetIsWebMessageEnabled(site)?;
         prefs.SetAreHostObjectsAllowed(false)?;
         prefs
@@ -346,7 +367,9 @@ impl Viewer {
                     let mut ptr = PWSTR::null();
                     a.Uri(&mut ptr)?;
                     let url = CoTaskMemPWSTR::from(ptr).to_string();
-                    if !(if site {
+                    if !(if internet {
+                        web::allowed(&url)
+                    } else if site {
                         allowed_site(&url)
                     } else {
                         url == local
@@ -363,11 +386,15 @@ impl Viewer {
             &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(a) = args {
                     a.SetHandled(true)?;
-                    if site {
+                    if site || internet {
                         let mut ptr = PWSTR::null();
                         a.Uri(&mut ptr)?;
                         let url = CoTaskMemPWSTR::from(ptr).to_string();
-                        if allowed_site(&url) {
+                        let mut user = BOOL::default();
+                        a.IsUserInitiated(&mut user)?;
+                        if (site && allowed_site(&url))
+                            || (internet && user.as_bool() && web::allowed(&url))
+                        {
                             let _ = tx.send(Event::Navigate(url));
                         }
                     }
@@ -376,16 +403,33 @@ impl Viewer {
             })),
             &mut token,
         )?;
-        web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
-            &DownloadStartingEventHandler::create(Box::new(|_, args| {
-                if let Some(a) = args {
-                    a.SetCancel(true)?;
-                    a.SetHandled(true)?;
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
+        if let Page::Internet(_, sink) = &self.page {
+            sink.register(&web)?;
+            let tx = self.tx.as_ref().clone();
+            web.add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |w, _| {
+                    if let Some(w) = w {
+                        let mut ptr = PWSTR::null();
+                        w.Source(&mut ptr)?;
+                        let value = CoTaskMemPWSTR::from(ptr).to_string();
+                        let _ = tx.send(Event::Address(value));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        } else {
+            web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(|_, args| {
+                    if let Some(a) = args {
+                        a.SetCancel(true)?;
+                        a.SetHandled(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
         if let Ok(v) = web.cast::<ICoreWebView2_18>() {
             v.add_LaunchingExternalUriScheme(
                 &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
@@ -412,7 +456,9 @@ impl Viewer {
                 if let Some(web) = web {
                     let mut full = BOOL::default();
                     web.ContainsFullScreenElement(&mut full)?;
-                    let _ = tx.send(Event::Full(full.as_bool()));
+                    if !internet {
+                        let _ = tx.send(Event::Full(full.as_bool()));
+                    }
                 }
                 Ok(())
             })),
@@ -431,7 +477,11 @@ impl Viewer {
                         a.WebErrorStatus(&mut code)?;
                         #[cfg(test)]
                         eprintln!("WebView2 navigation status = {}", code.0);
-                        if site && (6..=13).contains(&code.0) {
+                        // A direct file response can cancel navigation. Keep the previous
+                        // document and its download operation alive in the general browser.
+                        if internet {
+                            let _ = tx.send(Event::Failed(web::ERROR));
+                        } else if site && (6..=13).contains(&code.0) {
                             let _ = tx.send(Event::ConnectionLost);
                         } else if code != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
                             let _ = tx.send(Event::Failed(if site { NETWORK } else { MEDIA }));
@@ -448,7 +498,10 @@ impl Viewer {
                 if let Some(a) = args {
                     let mut key = 0;
                     a.VirtualKey(&mut key)?;
-                    if matches!(key, 27 | 122 | 166 | 167 | 116) || site && key == 114 {
+                    if matches!(key, 27 | 122 | 166 | 167 | 116)
+                        || site && key == 114
+                        || internet && matches!(key, 114 | 117 | 118)
+                    {
                         let mut state = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
                         a.PhysicalKeyStatus(&mut state)?;
                         a.SetHandled(true)?;
@@ -461,12 +514,19 @@ impl Viewer {
             })),
             &mut token,
         )?;
+        #[cfg(test)]
+        if self.url == "https://orbit.invalid/" {
+            test_site(&web)?;
+        }
         web.Navigate(&HSTRING::from(&self.url))?;
         self.view = Some(View { child, web });
         Ok(())
     }
     pub fn tick(&mut self) -> bool {
-        if self.error.is_some() {
+        if self.error.is_some() && !self.is_browser() {
+            return false;
+        }
+        if self.desk.home && self.url.is_empty() {
             return false;
         }
         let mut changed = false;
@@ -478,6 +538,12 @@ impl Viewer {
                         self.error = Some(RUNTIME)
                     }
                 }
+                Event::Address(url) => {
+                    if web::allowed(&url) {
+                        self.desk.address = url;
+                    }
+                }
+                Event::Failed(_) if self.is_browser() && self.loaded => {}
                 Event::Failed(e) => self.error = Some(e),
                 Event::ConnectionLost if !self.loaded && self.retries < 2 => {
                     // Retry only the URL of the initial GET, never a form submission.
@@ -487,6 +553,7 @@ impl Viewer {
                 }
                 Event::ConnectionLost => self.error = Some(NETWORK),
                 Event::Loaded => {
+                    self.error = None;
                     self.loaded = true;
                     self.retry_at = None;
                     if self.page.online() {
@@ -507,7 +574,7 @@ impl Viewer {
                     }
                 }
             }
-            if self.error.is_some() || self.close {
+            if (self.error.is_some() && !self.is_browser()) || self.close {
                 break;
             }
         }
@@ -520,9 +587,11 @@ impl Viewer {
             }
             changed = true;
         }
-        if !self.loaded && self.opened.elapsed() > Duration::from_secs(35) {
+        if !self.loaded && self.error.is_none() && self.opened.elapsed() > Duration::from_secs(35) {
             self.error = Some(if self.view.is_none() {
                 RUNTIME
+            } else if self.is_browser() {
+                web::ERROR
             } else if self.page.online() {
                 NETWORK
             } else {
@@ -530,7 +599,7 @@ impl Viewer {
             });
             changed = true;
         }
-        if self.error.is_some() {
+        if self.error.is_some() && !self.is_browser() {
             self.view = None;
             self.loaded = false;
             self.video_full = false;
@@ -553,7 +622,8 @@ impl Viewer {
                     right: w,
                     bottom: h,
                 });
-                let visible = self.loaded && !self.keyboard_active;
+                let visible =
+                    self.loaded && !self.keyboard_active && !self.desk.covered && !self.desk.home;
                 let _ = v.child.0.SetIsVisible(visible);
                 if active && visible {
                     let _ = v
@@ -573,13 +643,12 @@ impl Viewer {
     }
     pub fn take_search(&mut self) -> bool {
         std::mem::take(&mut self.search_requested)
-            && self.loaded
-            && self.error.is_none()
+            && (self.is_browser() || self.loaded && self.error.is_none())
             && !self.close
             && !self.keyboard_active
     }
     pub fn pause_for_keyboard(&mut self) {
-        if !self.page.online() || self.keyboard_active {
+        if !(self.is_browser() || self.page.online()) || self.keyboard_active {
             return;
         }
         self.keyboard_active = true;
@@ -617,8 +686,29 @@ impl Viewer {
         }
     }
     pub fn key(&mut self, k: usize) {
-        if self.keyboard_active {
+        if self.keyboard_active || self.desk.covered {
             return;
+        }
+        if self.desk.home {
+            let task = self.desk.key(k);
+            self.perform(task);
+            return;
+        }
+        if self.is_browser() {
+            match k {
+                89 | 114 => return self.perform(Task::Address),
+                117 => return self.perform(Task::Downloads),
+                118 => {
+                    self.wide = false;
+                    self.desk.home = true;
+                    return;
+                }
+                13 | 32 | 116 if self.error.is_some() => {
+                    self.visit(self.url.clone());
+                    return;
+                }
+                _ => {}
+            }
         }
         match k {
             89 | 114 if self.page.online() && self.loaded && self.error.is_none() => {
@@ -635,7 +725,7 @@ impl Viewer {
             27 if self.wide => self.wide = false,
             27 => self.close = true,
             122 if self.loaded => self.wide = !self.wide,
-            33 | 34 | 166 | 167 | 116 if self.page.online() => {
+            33 | 34 | 166 | 167 | 116 if self.page.online() || self.is_browser() => {
                 if let Some(v) = &self.view {
                     unsafe {
                         let _ = match k {
@@ -646,7 +736,7 @@ impl Viewer {
                     }
                 }
             }
-            13 | 32 | 37..=40 => {
+            13 | 32 | 37..=40 if !self.is_browser() => {
                 let action = match k {
                     37 => "left",
                     38 => "up",
@@ -678,11 +768,36 @@ impl Viewer {
         false
     }
     pub fn click(&mut self, x: f32, y: f32) {
+        if self.desk.home {
+            let task = self.desk.click(x, y);
+            self.perform(task);
+            return;
+        }
         if self.error.is_some() && (625. ..975.).contains(&x) && (580. ..650.).contains(&y) {
             self.key(116);
             return;
         }
         if self.wide || self.video_full || y > BAR {
+            return;
+        }
+        if self.is_browser() {
+            if x <= 232. {
+                self.close = true;
+            } else if x < 307. {
+                self.key(166);
+            } else if x < 375. {
+                self.key(167);
+            } else if x < 443. {
+                self.key(116);
+            } else if x < 511. {
+                self.key(118);
+            } else if x < 1175. {
+                self.key(114);
+            } else if x < 1440. {
+                self.key(117);
+            } else {
+                self.key(122);
+            }
             return;
         }
         if x <= 235. {
@@ -702,31 +817,42 @@ impl Viewer {
         }
     }
     pub fn render(&self, c: &Canvas, pad: bool) {
+        if self.desk.home {
+            self.desk.render(c, pad);
+            return;
+        }
         c.fill(0., 0., 1600., 900., 0xff37383b);
         if self.wide || self.video_full {
             return;
         }
-        c.fill(0., 0., 1600., BAR, 0xff303135);
-        c.icon('\u{e72b}', 52., 38., 28., SKY);
-        c.text("Orbit", 80., 0., 91., BAR, 28., true, WHITE, 0);
-        c.text(
-            if pad { "B" } else { "Esc" },
-            169.,
-            0.,
-            64.,
-            BAR,
-            21.,
-            false,
-            SKY,
-            0,
-        );
-        c.line(241., 16., 241., 60., 1., 0x50ffffff);
-        if self.page.online() {
-            for (i, ic) in ['\u{e76b}', '\u{e76c}', '\u{e72c}'].iter().enumerate() {
-                c.icon(*ic, 292. + 75. * i as f32, 38., 24., WHITE);
+        if self.is_browser() {
+            self.desk.toolbar(c, pad);
+            if self.loaded {
+                return;
             }
+        } else {
+            c.fill(0., 0., 1600., BAR, 0xff303135);
+            c.icon('\u{e72b}', 52., 38., 28., SKY);
+            c.text("Orbit", 80., 0., 91., BAR, 28., true, WHITE, 0);
+            c.text(
+                if pad { "B" } else { "Esc" },
+                169.,
+                0.,
+                64.,
+                BAR,
+                21.,
+                false,
+                SKY,
+                0,
+            );
+            c.line(241., 16., 241., 60., 1., 0x50ffffff);
+            if self.page.online() {
+                for (i, ic) in ['\u{e76b}', '\u{e76c}', '\u{e72c}'].iter().enumerate() {
+                    c.icon(*ic, 292. + 75. * i as f32, 38., 24., WHITE);
+                }
+            }
+            c.label(self.page.title(), 525., 0., 550., BAR, 30., 6, WHITE, 1);
         }
-        c.label(self.page.title(), 525., 0., 550., BAR, 30., 6, WHITE, 1);
         if self.loaded && self.error.is_none() {
             if self.page.online() {
                 c.icon('\u{e721}', 1141., 38., 24., WHITE);
@@ -816,6 +942,7 @@ impl Viewer {
         }
     }
 }
+include!("surf.rs");
 #[cfg(test)]
 mod tests {
     use super::*;

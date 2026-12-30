@@ -269,6 +269,8 @@ struct Controller {
     app: Menu,
     keyboard: Option<Keyboard>,
     updates: Center,
+    bluetooth: crate::bluetooth::Bluetooth,
+    downloads: crate::downloads::Downloads,
     controls: Option<crate::controls::Controls>,
     viewer: Option<Viewer>,
     browser: Option<crate::browser::Browser>,
@@ -286,6 +288,8 @@ impl Controller {
             app: Menu::new(),
             keyboard: None,
             updates: Center::default(),
+            bluetooth: Default::default(),
+            downloads: Default::default(),
             controls: None,
             viewer: None,
             browser: None,
@@ -306,6 +310,11 @@ impl Controller {
                 return false;
             };
             match k.entry {
+                Entry::Address(input) => {
+                    if let Some(v) = &mut self.viewer {
+                        v.finish_address(accepted.then_some(input.as_str()));
+                    }
+                }
                 Entry::Search(query) => {
                     if let Some(v) = &mut self.viewer {
                         v.finish_search(accepted.then_some(query.as_str()));
@@ -331,7 +340,7 @@ impl Controller {
             }
             return true;
         }
-        if self.keyboard.is_none() {
+        if self.keyboard.is_none() && !self.downloads.active {
             if let Some(n) = self.controls.as_mut().and_then(|p| p.take_wifi()) {
                 self.keyboard = Some(Keyboard::wifi(n));
                 return true;
@@ -344,7 +353,11 @@ impl Controller {
                             SetFocus(hwnd);
                         }
                     }
-                    self.keyboard = Some(Keyboard::search());
+                    self.keyboard = Some(if v.is_browser() {
+                        Keyboard::address()
+                    } else {
+                        Keyboard::search()
+                    });
                     return true;
                 }
             }
@@ -360,8 +373,25 @@ impl Controller {
                 self.keyboard = Some(Keyboard::search());
                 Ok(())
             }
-            Updates => {
+            Site(_) | Do(Card::Web) => {
+                let url = if let Site(url) = what { url } else { "" };
+                self.viewer = Some(Viewer::open(
+                    hwnd,
+                    Page::Internet(url.into(), self.downloads.sink()),
+                ));
+                Ok(())
+            }
+            Do(Card::Downloads) => {
+                self.downloads.open();
+                Ok(())
+            }
+            Bluetooth => {
                 m.focus = Target::Choice(4);
+                self.bluetooth.open(hwnd);
+                Ok(())
+            }
+            Updates => {
+                m.focus = Target::Choice(5);
                 self.updates.open();
                 Ok(())
             }
@@ -470,6 +500,14 @@ impl Controller {
             board.key(k);
             return Action::None;
         }
+        if self.downloads.active {
+            self.downloads.key(k);
+            return Action::None;
+        }
+        if self.bluetooth.active {
+            self.bluetooth.key(k);
+            return Action::None;
+        }
         if self.updates.active {
             self.updates.key(k);
             return Action::None;
@@ -525,6 +563,8 @@ impl Controller {
         let dt = (now - self.last_tick).as_secs_f32().min(0.12);
         self.last_tick = now;
         let mut dirty = self.updates.tick();
+        dirty |= self.bluetooth.tick();
+        dirty |= self.downloads.tick();
         if self.app.motion && active {
             dirty |= self.updates.animate(dt);
         }
@@ -618,6 +658,21 @@ impl Controller {
                 dirty = true;
             }
             return (dirty, Action::None);
+        }
+        if !self.downloads.active {
+            if let Some(v) = self.viewer.as_mut().filter(|v| v.is_browser()) {
+                if pressed & 0x10 != 0 {
+                    v.key(117);
+                    return (true, Action::None);
+                }
+                if pressed & 0x20 != 0 {
+                    v.key(118);
+                    return (true, Action::None);
+                }
+                if pressed & 0xa300 == 0 && v.pointer(p, pressed, dt) {
+                    return (dirty, Action::None);
+                }
+            }
         }
         let buttons = [
             (0x2000, 27),
@@ -776,6 +831,12 @@ pub fn run() {
                         if let Some(board) = &mut ctl.keyboard {
                             board.click(x, y);
                             dirty = true;
+                        } else if ctl.downloads.active {
+                            ctl.downloads.click(x, y);
+                            dirty = true;
+                        } else if ctl.bluetooth.active {
+                            ctl.bluetooth.click(x, y);
+                            dirty = true;
                         } else if ctl.updates.active {
                             ctl.updates.click(x, y);
                             dirty = true;
@@ -801,7 +862,10 @@ pub fn run() {
                     0x20a
                         if ctl.controls.is_some()
                             || ctl.keyboard.is_some()
-                            || ctl.updates.active =>
+                            || ctl.updates.active
+                            || ctl.bluetooth.active
+                            || ctl.downloads.active
+                            || ctl.viewer.as_ref().is_some_and(|v| v.desk.home) =>
                     {
                         let up = ((msg.key >> 16) as i16) > 0;
                         ctl.key(if up { 38 } else { 40 }, false);
@@ -832,6 +896,28 @@ pub fn run() {
             if ctl.execute(hwnd, act) {
                 DestroyWindow(hwnd);
                 break;
+            }
+            if let Some(viewer) = &mut ctl.viewer {
+                if viewer.is_browser() {
+                    if std::mem::take(&mut viewer.desk.show_downloads)
+                        || viewer.close && ctl.downloads.busy()
+                    {
+                        viewer.close = false;
+                        ctl.downloads.open();
+                    }
+                    viewer.desk.active_count = ctl.downloads.count_active();
+                    if ctl.downloads.prompt() {
+                        viewer.direct_download();
+                    }
+                    let covered = ctl.downloads.active && ctl.keyboard.is_none();
+                    if covered != viewer.desk.covered {
+                        viewer.cover(covered);
+                        if covered && active {
+                            SetFocus(hwnd);
+                        }
+                        dirty = true;
+                    }
+                }
             }
             dirty |= ctl.keyboard_events(hwnd);
             if ctl.viewer.as_ref().is_some_and(|v| v.close) {
@@ -894,6 +980,10 @@ pub fn run() {
                 FAST.set(false);
                 if let Some(board) = &ctl.keyboard {
                     board.render(&c, ctl.app.pad);
+                } else if ctl.downloads.active {
+                    ctl.downloads.render(&c, ctl.app.pad);
+                } else if ctl.bluetooth.active {
+                    ctl.bluetooth.render(&c, ctl.app.pad);
                 } else if ctl.updates.active {
                     ctl.updates.render(&c, ctl.app.pad);
                 } else if let Some(panel) = &ctl.controls {
@@ -901,6 +991,9 @@ pub fn run() {
                 } else if let Some(v) = &ctl.viewer {
                     v.render(&c, ctl.app.pad);
                     v.layout(output_size.0, output_size.1, active);
+                    if v.desk.home && active {
+                        SetFocus(hwnd);
+                    }
                 } else if let Some(b) = &ctl.browser {
                     b.render(&c, ctl.app.pad)
                 } else {

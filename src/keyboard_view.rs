@@ -5,7 +5,7 @@ const DARK: u32 = 0xff25282d;
 impl Keyboard {
     fn shown(&self) -> String {
         let mut buf = match &self.entry {
-            Entry::Search(s) => s.chars().collect::<Vec<_>>(),
+            Entry::Search(s) | Entry::Address(s) => s.chars().collect::<Vec<_>>(),
             Entry::Wifi { password, .. } => vec!['•'; password.len],
         };
         buf.insert(self.cursor, '│');
@@ -22,12 +22,15 @@ impl Keyboard {
     }
     pub fn render(&self, c: &Canvas, pad: bool) {
         let wifi = self.private();
+        let address = matches!(self.entry, Entry::Address(_));
         let slide = self.offset();
         c.fill(0., 0., 1600., 900., 0xff37383b);
         c.icon('\u{e72b}', 96., 74., 32., WHITE);
         c.label(
             if wifi {
                 "Подключение к Wi-Fi"
+            } else if address {
+                "Браузер"
             } else {
                 "Поиск на YouTube"
             },
@@ -56,6 +59,8 @@ impl Keyboard {
         let text = if self.length() == 0 {
             if wifi {
                 "Пароль сети".into()
+            } else if address {
+                "Адрес сайта или поисковый запрос".into()
             } else {
                 "Название видео или канала".into()
             }
@@ -185,6 +190,8 @@ impl Keyboard {
                     Clear => "Очистить".into(),
                     Done => if wifi {
                         "Подключиться"
+                    } else if address {
+                        "Открыть"
                     } else {
                         "Найти"
                     }
@@ -209,7 +216,7 @@ impl Keyboard {
             if wifi {
                 "A   Ввод       X   Стереть       Y   Пробел       LB   Символы       RB   Регистр       Start   Готово       B   Назад"
             } else {
-                "A   Ввод       X   Стереть       Y   Пробел       LB   Язык       RB   Регистр       Start   Найти       B   Назад"
+                "A   Ввод       X   Стереть       Y   Пробел       LB   Язык       RB   Регистр       Start   Готово       B   Назад"
             }
         } else if wifi {
             "Стрелки   Выбор       Enter   Ввод       Tab   Символы       Backspace   Стереть       Esc   Назад"

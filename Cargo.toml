@@ -1,13 +1,17 @@
 [package]
 name = "orbit-tv"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 default-run = "Orbit"
 
 [dependencies]
 webview2-com = "0.39.1"
+windows-collections = "0.3.2"
 windows = { version = "0.62", features = [
+  "Win32_Media_KernelStreaming", "Devices_Bluetooth_GenericAttributeProfile",
+  "Devices_Enumeration", "Devices_Bluetooth", "Devices_Radios", "Foundation_Collections", "Win32_Devices_Bluetooth",
+  "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_Security",
   "Win32_Foundation", "Win32_System_Com", "Win32_UI_WindowsAndMessaging",
   "Win32_Media_Audio_Endpoints", "Win32_Devices_FunctionDiscovery",
   "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
